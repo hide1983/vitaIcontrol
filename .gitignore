@@ -1,0 +1,19 @@
+# builds
+build/
+dist/
+*.vpk
+*.velf
+*.self
+*.elf
+*.o
+*.obj
+firmware/vitaicontrol_esp32/sdkconfig
+firmware/vitaicontrol_esp32/sdkconfig.old
+firmware/vitaicontrol_esp32/managed_components/
+
+# tools downloaded by make_release.sh (arduino-cli, ESP-IDF)
+installer/.tools/
+
+# misc
+.DS_Store
+log.txt

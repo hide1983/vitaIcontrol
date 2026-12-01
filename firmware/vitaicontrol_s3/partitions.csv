@@ -1,0 +1,10 @@
+# VitaIControl (ESP32-S3, 4 MB): one big application (USB + Wi-Fi + Bluetooth
+# LE do not fit in the usual 1.25 MB), and a 4 KB "vicfg" sector where the
+# installer writes the settings (no need to recompile the program).
+# Name,   Type, SubType,  Offset,   Size
+nvs,      data, nvs,      0x9000,   0x5000
+otadata,  data, ota,      0xe000,   0x2000
+app0,     app,  factory,  0x10000,  0x280000
+vicfg,    data, 0x99,     0x290000, 0x1000
+spiffs,   data, spiffs,   0x291000, 0x15F000
+coredump, data, coredump, 0x3F0000, 0x10000

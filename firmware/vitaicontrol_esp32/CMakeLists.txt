@@ -1,0 +1,5 @@
+# VitaIControl - classic ESP32 firmware (wireless PS4 controller over classic Bluetooth)
+#   . $IDF_PATH/export.sh && idf.py build          (ESP-IDF 6.1)
+cmake_minimum_required(VERSION 3.22)
+include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+project(vitaicontrol_esp32)

@@ -1,0 +1,234 @@
+# VitaIControl
+
+**English** · [Français](README.fr.md)
+
+[☕ Support the project](https://buymeacoffee.com/hide1983)
+
+The **PS Vita becomes a game controller** for **Mac, iPad and iPhone**, through a small, cheap **ESP32** board. The Vita sends its buttons to the board over **Wi-Fi**; the board pretends to be a real controller, **wired (USB)** or **wireless (Bluetooth)**.
+
+```
+                                  ┌── USB ────────────► wired PS4 controller          (ESP32-S3)
+PS Vita ──Wi-Fi──► ESP32 board ───┼── Bluetooth LE ───► Xbox controller (or PS4/PS5*) (ESP32-S3)
+                                  └── Bluetooth ──────► wireless PS4 controller       (classic ESP32)
+                                                                     * experimental
+```
+
+The project has three parts:
+
+- **VitaIControl for Mac**: an installer that programs the board (firmware + Wi-Fi and Bluetooth settings), with no Arduino and no Terminal.
+- **The board firmware**: ESP32-S3 (wired + Bluetooth LE) and classic ESP32 (classic Bluetooth).
+- **VitaIControl for PS Vita**: a simple app that connects to the Wi-Fi and turns the Vita into a controller.
+
+It reuses the controller part of [AirVita](https://github.com/hide1983/air-vita) (same protocol: AirVita with `pad=wifi` also works with these boards), without the screen mirroring.
+
+## Contents
+
+- [Hardware](#hardware)
+- [Requirements](#requirements)
+- [Quick start](#quick-start)
+- [Wi-Fi: two modes](#wi-fi-two-modes)
+- [Bluetooth](#bluetooth)
+- [The Mac installer](#the-mac-installer)
+- [The PS Vita app](#the-ps-vita-app)
+- [Button mapping](#button-mapping)
+- [LEDs and BOOT button](#leds-and-boot-button)
+- [Troubleshooting](#troubleshooting)
+- [Building it yourself](#building-it-yourself)
+- [How it works](#how-it-works)
+- [Project status](#project-status)
+- [Licenses](#licenses)
+
+## Hardware
+
+| Board | Wired (USB) | Wireless (Bluetooth) |
+|---|---|---|
+| **ESP32-S3** (DevKitC-1, ESP32-S3-Zero, S3 Mini, XIAO ESP32S3…) | **PS4** controller (DualShock 4, Sony 054C:09CC) | **Xbox** Series controller (Bluetooth LE, 045E:0B13); optionally **PS4** or **PS5** (DualSense, 054C:0CE6), *experimental* |
+| **Classic ESP32** (ESP32 DevKit, WROOM-32…) | — (no native USB) | **PS4** controller (DualShock 4, classic Bluetooth) |
+
+**Why two boards?** A real wireless PS4 or PS5 controller uses **classic Bluetooth**, which only the classic ESP32 has. The ESP32-S3 only has **Bluetooth Low Energy**, but it is the only one with the **native USB** needed for wired mode. On the ESP32-S3, the Xbox controller (which really exists over Bluetooth LE) is the default; the PS4/PS5 over Bluetooth LE modes are trials: Apple may not accept them.
+
+Tested ESP32-S3 board: **ESP32-S3 Mini** (single USB-C port, RGB LED on GPIO 21), [available here](https://amzn.eu/d/0eFrbOGb). Use a USB **data** cable (not a charge-only one).
+
+## Requirements
+
+| For | You need |
+|---|---|
+| **Installer** | a Mac with **macOS 13 Ventura** or later (Apple Silicon or Intel) |
+| **Board** | an ESP32-S3 or a classic ESP32 with 4 MB of flash (almost every board) |
+| **Wi-Fi** | a **2.4 GHz** network (the Vita and the ESP32 cannot use 5 GHz), or the board's access point |
+| **PS Vita** | a modded Vita (HENkaku / Ensō or h-encore) with **VitaShell** to install the `.vpk` |
+| **Device to control** | Mac, iPad or iPhone (and any device that accepts a PS4 / Xbox controller) |
+
+## Quick start
+
+1. **Build the installer** (see [Building it yourself](#building-it-yourself)): `bash installer/make_release.sh`, then open `installer/dist/VitaIControl.app`.
+2. **Program the board**: plug it into the Mac, follow the steps **Board → Bluetooth → Wi-Fi → Program**.
+3. **Install the Vita app**: `bash vita/build.sh`, then copy `vita/build/VitaIControl.vpk` to the Vita with VitaShell (FTP: SELECT button) and install it (✕ on the file).
+4. **Connect**: put the Vita on the board's Wi-Fi (or the same network as the board), start **VitaIControl** on the Vita, then plug the board in by USB (ESP32-S3) or pair it over Bluetooth.
+
+## Wi-Fi: two modes
+
+- **Access point**: the board creates its own Wi-Fi (address `192.168.4.1`) and the Vita connects to it directly. No router needed, **lowest latency**. The Vita then has no Internet.
+- **Join a Wi-Fi**: the board connects to the router, like the Vita. The Vita keeps the Internet (and AirPlay mirroring if it uses AirVita).
+
+Without settings from the installer, the board creates the access point `VitaIControl-XXXX` (password `vitaicontrol`).
+
+## Bluetooth
+
+- **Classic ESP32**: **wireless PS4 controller**. In the Mac / iPad / iPhone **Settings > Bluetooth**, pair "Wireless Controller". It then reconnects by itself.
+- **ESP32-S3**: choose **Xbox** (advised), **PS4** or **PS5** (experimental) in the installer. Bluetooth **only starts when no device sees the USB port** within 4 s after power-up: one board is never two controllers at once (otherwise every press would count twice). For wireless use, power the board from a plain USB charger.
+- As soon as Bluetooth runs, the board's Wi-Fi has to save power (the radio is shared), which can delay the buttons a little in "join a Wi-Fi" mode. The **access point** mode does not have this drawback.
+
+## The Mac installer
+
+| Step | What it does |
+|---|---|
+| **Board** | choose the port, **Detect the board** (esptool recognizes ESP32-S3 / classic ESP32) |
+| **Bluetooth** | on or off; controller type (ESP32-S3); name (empty = a real controller's one); forget the pairings |
+| **Wi-Fi** | join a network (list of networks, password taken from the Mac's keychain) or access point (name, password, channel) |
+| **Program** | firmware + settings, or **settings only** (keeps the firmware and the pairings); board log; look for the board on the Wi-Fi |
+| **PS Vita** | sets AirVita (`pad=wifi`, `pad_ip=`) through VitaShell's FTP server, if you use AirVita instead of the VitaIControl app |
+
+Pairings (Vita and Bluetooth devices) **survive reprogramming**: the installer does not write to the NVS area (0x9000–0xE000), unless "forget the pairings" is ticked.
+
+**First launch** (app not signed by an Apple developer): macOS 15+ → System Settings > Privacy & Security > **Open Anyway**; macOS 13–14 → right-click the app > **Open**.
+
+## The PS Vita app
+
+- Waits for the Vita's Wi-Fi (chosen in **Settings > Network**), finds the board by itself and sends the buttons 100 times a second.
+- Shows the status (Wi-Fi, board found, controller seen by the Mac / iPad / iPhone) and a **live view** of the buttons sent.
+- On-screen buttons: **PS**, **touchpad click**, **L1/L2** and **R1/R2** swaps, **Search** for the board again, **FR/EN**.
+- **SELECT + START for 2 s**: quit. The Vita does not go to sleep while the app is open.
+- Settings: `ux0:data/VitaIControl/config.txt` — `pad_ip=` (fixed address of the board, useful if the search fails; `192.168.4.1` for its access point), `swap_l`, `swap_r`, `lang`.
+- The Vita's identity (`token`) is taken from AirVita when it is installed: a board already paired with AirVita accepts the app too.
+
+## Button mapping
+
+| Vita | PS4 / PS5 controller | Xbox controller |
+|---|---|---|
+| ✕ ○ □ △ | ✕ ○ □ △ | A B X Y |
+| D-pad, sticks | same | same |
+| L / R | L1 / R1 | LB / RB |
+| rear touchpad, top left / right | L2 / R2 | LT / RT |
+| rear touchpad, bottom left / right | L3 / R3 | stick clicks |
+| SELECT / START | SHARE (Create) / OPTIONS | View / Menu |
+| on-screen **PS** button | PS | Xbox |
+| on-screen **Touchpad** button | touchpad click | Share |
+
+The **L1/L2** and **R1/R2** options swap the triggers.
+
+## LEDs and BOOT button
+
+**ESP32-S3** (RGB LED):
+
+| Color | Meaning |
+|---|---|
+| slow red blink | Wi-Fi not found (name, 5 GHz-only network, too far) |
+| fast red blink | Wi-Fi password refused |
+| steady red | connecting to the Wi-Fi |
+| orange | access point on, the Vita is not connected to it |
+| purple | no device sees the controller (neither USB nor Bluetooth) |
+| blue | ready, waiting for the Vita |
+| green | the Vita sends its buttons |
+
+**Classic ESP32** (blue LED, GPIO 2): fast blink = no Wi-Fi · slow = no Bluetooth device · short flash = connected, waiting for the Vita · steady = the Vita is playing.
+
+**BOOT button** (board powered): **3 s** = forget the paired Vita (the board remembers the first Vita that talks to it) · **10 s** = also forget the Bluetooth devices, then restart.
+
+## Troubleshooting
+
+- **The board does not answer when programming**: hold **BOOT**, press **RESET** (or plug the board in again while holding BOOT), release BOOT, try again. Close Arduino IDE or any serial monitor.
+- **No port shows up**: try another (data) cable. Boards with a CH340 / CP2102 chip may need a driver on older macOS.
+- **Fast red blink although the password is right**, with a Wi-Fi 7 router (Freebox Ultra…): turn Wi-Fi 7 (802.11be) off in the router, or use the access point mode.
+- **"Board paired with another Vita"**: hold BOOT for 3 s on the board.
+- **A button repeats**: check in System Settings > Game Controllers that there is only **one** controller (e.g. not also the Vita over Bluetooth through AirVita's plugin); prefer the access point mode.
+- **Board log**: "Board log" button of the installer (serial / UART port). The `AVPAD-STATUS` line gives the state; a `maxgap` (ms) above a few hundred means a busy Wi-Fi.
+- **Vita log**: `ux0:data/VitaIControl/log.txt`.
+
+## Building it yourself
+
+```sh
+# the Mac installer + both board firmwares
+cd installer && bash make_release.sh      # -> installer/dist/VitaIControl.app and VitaIControl-1.0.zip
+
+# the PS Vita app
+cd vita && bash build.sh                  # -> vita/build/VitaIControl.vpk
+```
+
+| Part | Tools (installed by the scripts when missing) |
+|---|---|
+| Installer | Apple developer tools (`xcode-select --install`) |
+| ESP32-S3 firmware | `arduino-cli` + Arduino ESP32 core **4.x** (downloaded into `installer/.tools`) |
+| Classic ESP32 firmware | **ESP-IDF 6.1.1** (`$IDF_PATH`, otherwise downloaded into `installer/.tools`, ~2 GB) and **Python 3.10+** (`brew install python@3.12`). Arduino's libraries do not include the classic Bluetooth "HID device" profile. |
+| Vita app | [VitaSDK](https://vitasdk.org) with `libvita2d`, `libpng`, `zlib` (installed by `vdpm`), `cmake` |
+
+If a board firmware does not build, `make_release.sh` takes the one in `firmware/prebuilt/` (the ESP32-S3 firmware is provided there). Options: `S3=OFF`, `ESP32=OFF`, `IDF_PATH=…`, `VIC_LANG=fr|en`.
+
+Programming a board by hand (without the installer): see [firmware/README.md](firmware/README.md).
+
+## How it works
+
+### Repository content
+
+| Folder | Role |
+|---|---|
+| [`installer/`](installer/README.md) | the Mac installer (SwiftUI) and `make_release.sh` |
+| [`firmware/`](firmware/README.md) | board firmware: `vitaicontrol_s3/` (Arduino), `vitaicontrol_esp32/` (ESP-IDF), `prebuilt/` |
+| [`vita/`](vita/README.md) | the PS Vita app (VitaSDK) |
+
+### Vita → board protocol (AirVita's)
+
+| Message | Direction | Content |
+|---|---|---|
+| discovery | Vita → UDP broadcast 47821 | `AVPAD? 1\n` |
+| answer | board → Vita | `AVPAD! 1 <port> <name>\n` |
+| buttons | Vita → board UDP 47820 | 36-byte `AVP1` packet (sequence number, Vita identity, SceCtrl buttons, sticks, touch zones, flags), 100 per second and on every change |
+| status | board → Vita, once a second | `AVPAD+ 1 usb=<0/1> paired=<0/1>\n` (usb = a device sees the controller) or `AVPAD- 1 other-vita\n` |
+
+The board remembers the first Vita (its identity, in flash) and releases every button after 900 ms without a packet.
+
+### Settings sector `vicfg` (0x290000, same on both boards)
+
+Written by the installer; 512 bytes, little endian, the rest of the 4 KB sector is 0xFF:
+
+| Offset | Size | Content |
+|---|---|---|
+| 0 | 8 | `VICFG01\0` |
+| 8 | 1 | Wi-Fi mode: 0 = join, 1 = access point |
+| 9 | 1 | access point channel (1–13) |
+| 10 | 1 | Bluetooth: 0 / 1 |
+| 11 | 1 | ESP32-S3 Bluetooth controller: 0 = Xbox, 1 = PS4, 2 = PS5 |
+| 12 | 33 | SSID to join |
+| 45 | 65 | password to join |
+| 110 | 33 | access point SSID |
+| 143 | 65 | access point password (empty = open) |
+| 208 | 32 | name shown on the Vita |
+| 240 | 32 | Bluetooth name |
+| 508 | 4 | CRC-32 (zlib) of bytes 0–507 |
+
+### Partition table (4 MB, both boards)
+
+`nvs` 0x9000 (pairings) · `otadata` 0xE000 · `app0` 0x10000 (2.5 MB) · `vicfg` 0x290000 · `spiffs` 0x291000 · `coredump` 0x3F0000.
+
+## Project status
+
+| Part | Status |
+|---|---|
+| ESP32-S3, wired PS4 controller (USB) | tried on a Mac; repeated-button fix to be confirmed (USB part taken from AirVita Pad, which works on Mac, iPad, iPhone) |
+| ESP32-S3, Bluetooth LE Xbox / PS4 / PS5 | builds, **not tested** on a device; PS4/PS5 over Bluetooth LE probably refused by Apple |
+| Classic ESP32, PS4 over Bluetooth | builds (ESP-IDF 6.1.1), **not tested** on a device |
+| Mac installer | builds and runs on a Mac |
+| PS Vita app | code checked against the VitaSDK headers, **to build and try** |
+
+Feedback (issues) is welcome, especially on the Bluetooth modes.
+
+## Support the project
+
+VitaIControl is free and open source. To support its development: [☕ buymeacoffee.com/hide1983](https://buymeacoffee.com/hide1983)
+
+## Licenses
+
+- **VitaIControl**: GPL-3.0 (see [`LICENSE`](LICENSE)). Part of the code comes from [AirVita](https://github.com/hide1983/air-vita) (GPL-3.0, same author).
+- `vita/src/touch_map.h` comes from [vita-ns-controller](https://github.com/kyokuheishin/vita-ns-controller) (MIT license): see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+
+Independent project, not affiliated with Sony, Microsoft or Apple. PlayStation, PS Vita, DualShock and DualSense are trademarks of Sony Interactive Entertainment; Xbox is a trademark of Microsoft; Mac, iPad, iPhone and macOS are trademarks of Apple.

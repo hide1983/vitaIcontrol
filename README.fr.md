@@ -1,0 +1,234 @@
+# VitaIControl
+
+[English](README.md) · **Français**
+
+[☕ Soutenir le projet](https://buymeacoffee.com/hide1983)
+
+La **PS Vita devient une manette** pour **Mac, iPad et iPhone**, grâce à une petite carte **ESP32** à quelques euros. La Vita envoie ses touches à la carte par le **Wi-Fi** ; la carte se fait passer pour une vraie manette, **filaire (USB)** ou **sans fil (Bluetooth)**.
+
+```
+                                  ┌── USB ────────────► manette PS4 filaire           (ESP32-S3)
+PS Vita ──Wi-Fi──► carte ESP32 ───┼── Bluetooth LE ───► manette Xbox (ou PS4/PS5*)    (ESP32-S3)
+                                  └── Bluetooth ──────► manette PS4 sans fil          (ESP32 classique)
+                                                                     * expérimental
+```
+
+Le projet contient trois parties :
+
+- **VitaIControl pour Mac** : un assistant qui programme la carte (programme + réglages Wi-Fi et Bluetooth), sans Arduino, sans Terminal.
+- **Les programmes des cartes** : ESP32-S3 (filaire + Bluetooth LE) et ESP32 classique (Bluetooth classique).
+- **VitaIControl pour PS Vita** : une application simple qui se connecte au Wi-Fi et fait de la Vita une manette.
+
+Il reprend la partie manette d'[AirVita](https://github.com/hide1983/air-vita) (même protocole : AirVita en `pad=wifi` fonctionne aussi avec ces cartes), sans la recopie d'écran.
+
+## Sommaire
+
+- [Matériel](#matériel)
+- [Prérequis](#prérequis)
+- [Installation rapide](#installation-rapide)
+- [Wi-Fi : deux modes](#wi-fi--deux-modes)
+- [Bluetooth](#bluetooth)
+- [L'assistant Mac](#lassistant-mac)
+- [L'application PS Vita](#lapplication-ps-vita)
+- [Correspondance des touches](#correspondance-des-touches)
+- [Voyants et bouton BOOT](#voyants-et-bouton-boot)
+- [Dépannage](#dépannage)
+- [Fabriquer soi-même](#fabriquer-soi-même)
+- [Fonctionnement technique](#fonctionnement-technique)
+- [État du projet](#état-du-projet)
+- [Licences](#licences)
+
+## Matériel
+
+| Carte | Filaire (USB) | Sans fil (Bluetooth) |
+|---|---|---|
+| **ESP32-S3** (DevKitC-1, ESP32-S3-Zero, S3 Mini, XIAO ESP32S3…) | manette **PS4** (DualShock 4, Sony 054C:09CC) | manette **Xbox** Series (Bluetooth LE, 045E:0B13) ; en option **PS4** ou **PS5** (DualSense, 054C:0CE6), *expérimentales* |
+| **ESP32 classique** (ESP32 DevKit, WROOM-32…) | — (pas d'USB natif) | manette **PS4** (DualShock 4, Bluetooth classique) |
+
+**Pourquoi deux cartes ?** Une vraie manette PS4 ou PS5 sans fil utilise le **Bluetooth classique**, que seul l'ESP32 classique possède. L'ESP32-S3 n'a que le **Bluetooth Low Energy**, mais lui seul a l'**USB natif** nécessaire au mode filaire. Sur l'ESP32-S3, la manette Xbox (qui existe vraiment en Bluetooth LE) est le choix par défaut ; les modes PS4/PS5 en Bluetooth LE sont des essais : Apple pourrait ne pas les accepter.
+
+Carte ESP32-S3 testée : **ESP32-S3 Mini** (une seule prise USB-C, LED RGB sur GPIO 21), [disponible ici](https://amzn.eu/d/0eFrbOGb). Prévoir un câble USB **de données** (pas seulement de charge).
+
+## Prérequis
+
+| Pour | Il faut |
+|---|---|
+| **Assistant** | un Mac sous **macOS 13 Ventura** ou plus récent (Apple Silicon ou Intel) |
+| **Carte** | un ESP32-S3 ou un ESP32 classique, avec 4 Mo de mémoire flash (le cas de presque toutes les cartes) |
+| **Wi-Fi** | un réseau **2,4 GHz** (la Vita et l'ESP32 ne connaissent pas le 5 GHz), ou le point d'accès de la carte |
+| **PS Vita** | une Vita modifiée (HENkaku / Ensō ou h-encore) avec **VitaShell** pour installer le `.vpk` |
+| **Appareil à piloter** | Mac, iPad ou iPhone (et tout appareil qui accepte une manette PS4 / Xbox) |
+
+## Installation rapide
+
+1. **Fabriquer l'assistant** (voir [Fabriquer soi-même](#fabriquer-soi-même)) : `bash installer/make_release.sh`, puis ouvrir `installer/dist/VitaIControl.app`.
+2. **Programmer la carte** : la brancher au Mac, suivre les étapes **Carte → Bluetooth → Wi-Fi → Programmer**.
+3. **Installer l'application Vita** : `bash vita/build.sh`, puis copier `vita/build/VitaIControl.vpk` sur la Vita avec VitaShell (FTP : bouton SELECT) et l'installer (✕ sur le fichier).
+4. **Connecter** : la Vita sur le Wi-Fi de la carte (ou le même réseau qu'elle), lancer **VitaIControl** sur la Vita, puis brancher la carte en USB (ESP32-S3) ou l'appairer en Bluetooth.
+
+## Wi-Fi : deux modes
+
+- **Point d'accès** : la carte crée son propre Wi-Fi (adresse `192.168.4.1`) et la Vita s'y connecte directement. Pas besoin de box, **latence la plus faible**. La Vita n'a alors plus Internet.
+- **Rejoindre un Wi-Fi** : la carte se connecte à la box, comme la Vita. La Vita garde Internet (et la recopie AirPlay si elle utilise AirVita).
+
+Sans réglages de l'assistant, la carte crée le point d'accès `VitaIControl-XXXX` (mot de passe `vitaicontrol`).
+
+## Bluetooth
+
+- **ESP32 classique** : manette **PS4 sans fil**. Dans **Réglages > Bluetooth** du Mac / iPad / iPhone, appairer « Wireless Controller ». Elle se reconnecte ensuite toute seule.
+- **ESP32-S3** : choisir dans l'assistant **Xbox** (conseillé), **PS4** ou **PS5** (expérimentaux). Le Bluetooth ne démarre **que si aucun appareil ne voit la prise USB** dans les 4 s qui suivent la mise sous tension : une même carte n'est jamais deux manettes à la fois (sinon chaque appui compterait double). Pour le sans-fil, alimenter la carte avec un simple chargeur USB.
+- Dès que le Bluetooth tourne, le Wi-Fi de la carte doit économiser l'énergie (la radio est partagée), ce qui peut retarder un peu les touches en mode « rejoindre un Wi-Fi ». Le mode **point d'accès** n'a pas ce défaut.
+
+## L'assistant Mac
+
+| Étape | Rôle |
+|---|---|
+| **Carte** | choisir le port, **Détecter la carte** (esptool reconnaît ESP32-S3 / ESP32 classique) |
+| **Bluetooth** | activer ou non ; type de manette (ESP32-S3) ; nom (vide = celui d'une vraie manette) ; oublier les appairages |
+| **Wi-Fi** | rejoindre un réseau (liste des réseaux, mot de passe repris du trousseau du Mac) ou point d'accès (nom, mot de passe, canal) |
+| **Programmer** | programme + réglages, ou **seulement les réglages** (garde le programme et les appairages) ; journal de la carte ; recherche de la carte sur le Wi-Fi |
+| **PS Vita** | règle AirVita (`pad=wifi`, `pad_ip=`) par le serveur FTP de VitaShell, si on utilise AirVita plutôt que l'application VitaIControl |
+
+Les appairages (Vita et appareils Bluetooth) **survivent à une reprogrammation** : l'assistant n'écrit pas dans la zone NVS (0x9000–0xE000), sauf si « oublier les appairages » est coché.
+
+**Premier lancement** (application non signée par un développeur Apple) : macOS 15+ → Réglages Système > Confidentialité et sécurité > **Ouvrir quand même** ; macOS 13–14 → clic droit sur l'application > **Ouvrir**.
+
+## L'application PS Vita
+
+- Attend que la Vita soit sur le Wi-Fi (choisi dans **Paramètres > Réseau**), trouve la carte toute seule et envoie les touches 100 fois par seconde.
+- Affiche l'état (Wi-Fi, carte trouvée, manette vue par le Mac / iPad / iPhone) et une **vue en direct** des touches envoyées.
+- Boutons à l'écran : **PS**, **clic du pavé tactile**, échange **L1/L2** et **R1/R2**, **Rechercher** la carte, **FR/EN**.
+- **SELECT + START 2 s** : quitter. La Vita ne se met pas en veille tant que l'application est ouverte.
+- Réglages : `ux0:data/VitaIControl/config.txt` — `pad_ip=` (adresse fixe de la carte, utile si la recherche échoue ; `192.168.4.1` en point d'accès), `swap_l`, `swap_r`, `lang`.
+- L'identité de la Vita (`token`) est reprise d'AirVita s'il est installé : une carte déjà associée à AirVita accepte aussi l'application.
+
+## Correspondance des touches
+
+| Vita | Manette PS4 / PS5 | Manette Xbox |
+|---|---|---|
+| ✕ ○ □ △ | ✕ ○ □ △ | A B X Y |
+| croix directionnelle, sticks | identiques | identiques |
+| L / R | L1 / R1 | LB / RB |
+| pavé arrière, haut gauche / droite | L2 / R2 | LT / RT |
+| pavé arrière, bas gauche / droite | L3 / R3 | clic des sticks |
+| SELECT / START | SHARE (Create) / OPTIONS | View / Menu |
+| bouton **PS** à l'écran | PS | Xbox |
+| bouton **Pavé tactile** à l'écran | clic du pavé tactile | Share |
+
+Les options **L1/L2** et **R1/R2** échangent les gâchettes.
+
+## Voyants et bouton BOOT
+
+**ESP32-S3** (LED RGB) :
+
+| Couleur | Signification |
+|---|---|
+| rouge clignotant lent | Wi-Fi introuvable (nom, réseau 5 GHz seulement, trop loin) |
+| rouge clignotant rapide | mot de passe Wi-Fi refusé |
+| rouge fixe | connexion au Wi-Fi en cours |
+| orange | point d'accès actif, la Vita n'y est pas connectée |
+| violet | aucun appareil ne voit la manette (ni USB, ni Bluetooth) |
+| bleu | prête, en attente de la Vita |
+| vert | la Vita envoie ses touches |
+
+**ESP32 classique** (LED bleue, GPIO 2) : clignote vite = pas de Wi-Fi · lentement = pas d'appareil Bluetooth · éclair bref = connectée, en attente de la Vita · fixe = la Vita joue.
+
+**Bouton BOOT** (carte alimentée) : **3 s** = oublier la Vita associée (la carte retient la première Vita qui lui parle) · **10 s** = oublier aussi les appareils Bluetooth, puis redémarrer.
+
+## Dépannage
+
+- **La carte ne répond pas à la programmation** : maintenir **BOOT**, appuyer sur **RESET** (ou rebrancher la carte en gardant BOOT), relâcher BOOT, recommencer. Fermer Arduino IDE ou tout moniteur série.
+- **Aucun port n'apparaît** : essayer un autre câble (de données). Les cartes à puce CH340 / CP2102 demandent parfois un pilote sur les anciens macOS.
+- **Rouge clignotant rapide alors que le mot de passe est bon**, avec une box Wi-Fi 7 (Freebox Ultra…) : désactiver le Wi-Fi 7 (802.11be) dans la box, ou utiliser le mode point d'accès.
+- **« Carte associée à une autre Vita »** : maintenir BOOT 3 s sur la carte.
+- **Une touche se répète** : vérifier dans Réglages Système > Manettes de jeu qu'il n'y a qu'**une** manette (par ex. pas aussi la Vita en Bluetooth via le plugin d'AirVita) ; préférer le mode point d'accès.
+- **Journal de la carte** : bouton « Journal de la carte » de l'assistant (prise série / UART). La ligne `AVPAD-STATUS` indique l'état ; `maxgap` (en ms) au-delà de quelques centaines signale un Wi-Fi chargé.
+- **Journal de la Vita** : `ux0:data/VitaIControl/log.txt`.
+
+## Fabriquer soi-même
+
+```sh
+# l'assistant Mac + les deux programmes de carte
+cd installer && bash make_release.sh      # -> installer/dist/VitaIControl.app et VitaIControl-1.0.zip
+
+# l'application PS Vita
+cd vita && bash build.sh                  # -> vita/build/VitaIControl.vpk
+```
+
+| Partie | Outils (installés au besoin par les scripts) |
+|---|---|
+| Assistant | outils de développement d'Apple (`xcode-select --install`) |
+| Programme ESP32-S3 | `arduino-cli` + support ESP32 **4.x** d'Arduino (téléchargés dans `installer/.tools`) |
+| Programme ESP32 classique | **ESP-IDF 6.1.1** (`$IDF_PATH`, sinon téléchargé dans `installer/.tools`, ~2 Go) et **Python 3.10+** (`brew install python@3.12`). Les bibliothèques d'Arduino n'incluent pas le Bluetooth classique « HID device ». |
+| Application Vita | [VitaSDK](https://vitasdk.org) avec `libvita2d`, `libpng`, `zlib` (installés par `vdpm`), `cmake` |
+
+Si un programme de carte ne compile pas, `make_release.sh` prend celui de `firmware/prebuilt/` (le programme ESP32-S3 y est fourni). Options : `S3=OFF`, `ESP32=OFF`, `IDF_PATH=…`, `VIC_LANG=fr|en`.
+
+Programmer une carte à la main (sans l'assistant) : voir [firmware/README.fr.md](firmware/README.fr.md).
+
+## Fonctionnement technique
+
+### Contenu du dépôt
+
+| Dossier | Rôle |
+|---|---|
+| [`installer/`](installer/README.fr.md) | l'assistant Mac (SwiftUI) et `make_release.sh` |
+| [`firmware/`](firmware/README.fr.md) | programmes des cartes : `vitaicontrol_s3/` (Arduino), `vitaicontrol_esp32/` (ESP-IDF), `prebuilt/` |
+| [`vita/`](vita/README.fr.md) | l'application PS Vita (VitaSDK) |
+
+### Protocole Vita → carte (celui d'AirVita)
+
+| Message | Sens | Contenu |
+|---|---|---|
+| recherche | Vita → diffusion UDP 47821 | `AVPAD? 1\n` |
+| réponse | carte → Vita | `AVPAD! 1 <port> <nom>\n` |
+| touches | Vita → carte UDP 47820 | paquet de 36 octets `AVP1` (n° de séquence, identité de la Vita, touches SceCtrl, sticks, zones tactiles, drapeaux), 100 par seconde et à chaque changement |
+| état | carte → Vita, 1 par seconde | `AVPAD+ 1 usb=<0/1> paired=<0/1>\n` (usb = un appareil voit la manette) ou `AVPAD- 1 other-vita\n` |
+
+La carte retient la première Vita (son identité, en mémoire flash) et relâche toutes les touches après 900 ms sans paquet.
+
+### Secteur de réglages `vicfg` (0x290000, commun aux deux cartes)
+
+Écrit par l'assistant ; 512 octets, petit-boutiste, le reste du secteur de 4 Ko à 0xFF :
+
+| Offset | Taille | Contenu |
+|---|---|---|
+| 0 | 8 | `VICFG01\0` |
+| 8 | 1 | mode Wi-Fi : 0 = rejoindre, 1 = point d'accès |
+| 9 | 1 | canal du point d'accès (1–13) |
+| 10 | 1 | Bluetooth : 0 / 1 |
+| 11 | 1 | manette Bluetooth de l'ESP32-S3 : 0 = Xbox, 1 = PS4, 2 = PS5 |
+| 12 | 33 | SSID à rejoindre |
+| 45 | 65 | mot de passe à rejoindre |
+| 110 | 33 | SSID du point d'accès |
+| 143 | 65 | mot de passe du point d'accès (vide = ouvert) |
+| 208 | 32 | nom affiché sur la Vita |
+| 240 | 32 | nom Bluetooth |
+| 508 | 4 | CRC-32 (zlib) des octets 0–507 |
+
+### Table de partitions (4 Mo, les deux cartes)
+
+`nvs` 0x9000 (appairages) · `otadata` 0xE000 · `app0` 0x10000 (2,5 Mo) · `vicfg` 0x290000 · `spiffs` 0x291000 · `coredump` 0x3F0000.
+
+## État du projet
+
+| Partie | État |
+|---|---|
+| ESP32-S3, manette PS4 filaire (USB) | essayé sur Mac ; correctif des touches répétées à confirmer (partie USB reprise d'AirVita Pad, qui marche sur Mac, iPad, iPhone) |
+| ESP32-S3, Bluetooth LE Xbox / PS4 / PS5 | compilé, **non testé** sur appareil ; PS4/PS5 en Bluetooth LE probablement refusés par Apple |
+| ESP32 classique, PS4 Bluetooth | compilé (ESP-IDF 6.1.1), **non testé** sur appareil |
+| Assistant Mac | compilé et utilisé sur Mac |
+| Application PS Vita | code vérifié avec les en-têtes de VitaSDK, **à compiler et essayer** |
+
+Les retours (issues) sont les bienvenus, surtout sur les modes Bluetooth.
+
+## Soutenir le projet
+
+VitaIControl est gratuit et open source. Pour soutenir son développement : [☕ buymeacoffee.com/hide1983](https://buymeacoffee.com/hide1983)
+
+## Licences
+
+- **VitaIControl** : GPL-3.0 (voir [`LICENSE`](LICENSE)). Une partie du code vient d'[AirVita](https://github.com/hide1983/air-vita) (GPL-3.0, même auteur).
+- `vita/src/touch_map.h` vient de [vita-ns-controller](https://github.com/kyokuheishin/vita-ns-controller) (licence MIT) : voir [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+
+Projet indépendant, sans lien avec Sony, Microsoft ou Apple. PlayStation, PS Vita, DualShock et DualSense sont des marques de Sony Interactive Entertainment ; Xbox est une marque de Microsoft ; Mac, iPad, iPhone et macOS sont des marques d'Apple.
