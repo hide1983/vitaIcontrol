@@ -11,7 +11,7 @@ cd vita
 bash build.sh          # VitaSDK ($VITASDK, /usr/local/vitasdk by default); installs libvita2d, libpng, zlib with vdpm
 ```
 
-Result: `build/VitaIControl.vpk`. Install it with VitaShell (copy it over FTP with the SELECT button, then ✕ on the file). A safe app: no kernel plugin, no "unsafe" permission.
+Result: `build/VitaIControl.vpk`. The Mac installer bundles it and installs it on the Vita for you (PS Vita step); by hand: install it with VitaShell (copy it over FTP with the SELECT button, then ✕ on the file). A safe app: no kernel plugin, no "unsafe" permission.
 
 ## Source
 

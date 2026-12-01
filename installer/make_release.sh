@@ -4,12 +4,14 @@
 #
 #   cd ~/VitaIControl/installer && bash make_release.sh
 #
-#   1/4  ESP32-S3  (manette PS4 filaire + Xbox Bluetooth LE) : arduino-cli
+#   1/5  ESP32-S3  (manette PS4 filaire + Bluetooth LE) : arduino-cli
 #        (téléchargé dans installer/.tools s'il manque, + support ESP32 4.x)
-#   2/4  ESP32 classique (manette PS4 Bluetooth) : ESP-IDF 6.1.1
+#   2/5  ESP32 classique (manette PS4 Bluetooth) : ESP-IDF 6.1.1
 #        ($IDF_PATH s'il existe, sinon téléchargé dans installer/.tools, ~2 Go)
-#   3/4  assistant (Intel + Apple Silicon)
-#   4/4  application + .zip
+#   3/5  application PS Vita (VitaSDK, vita/build.sh) : l'assistant l'installe
+#        sur la Vita par le FTP de VitaShell
+#   4/5  assistant (Intel + Apple Silicon)
+#   5/5  application + .zip
 #
 # Si un programme ne compile pas, celui de firmware/prebuilt/ est pris à la
 # place (s'il existe).
@@ -17,6 +19,8 @@
 # Options (variables d'environnement) :
 #   S3=ON|OFF       compiler le programme ESP32-S3                 [ON]
 #   ESP32=ON|OFF    compiler le programme ESP32 classique          [ON]
+#   VITA=ON|OFF     compiler l'application PS Vita                 [ON]
+#   VITASDK=...     VitaSDK                                        [/usr/local/vitasdk]
 #   IDF_PATH=...    ESP-IDF déjà installé (6.1 conseillé)
 #   VIC_LANG=fr|en  langue des messages                            [macOS]
 set -euo pipefail
@@ -75,7 +79,7 @@ arduino_cli() {
 }
 
 # ----------------------------------------------------------- 1/4 ESP32-S3
-step "1/4 $(t "Programme ESP32-S3 (PS4 filaire + Xbox Bluetooth LE)" "ESP32-S3 firmware (wired PS4 + Xbox Bluetooth LE)")"
+step "1/5 $(t "Programme ESP32-S3 (PS4 filaire + Xbox Bluetooth LE)" "ESP32-S3 firmware (wired PS4 + Xbox Bluetooth LE)")"
 build_s3() {
     local cli
     cli="$(arduino_cli)" || return 1
@@ -112,7 +116,7 @@ if [ -z "$S3_BIN" ] && [ -f "$FW/prebuilt/vitaicontrol_s3.bin" ]; then
 fi
 
 # ---------------------------------------------------- 2/4 classic ESP32
-step "2/4 $(t "Programme ESP32 classique (PS4 Bluetooth, ESP-IDF $IDF_VERSION)" "Classic ESP32 firmware (PS4 Bluetooth, ESP-IDF $IDF_VERSION)")"
+step "2/5 $(t "Programme ESP32 classique (PS4 Bluetooth, ESP-IDF $IDF_VERSION)" "Classic ESP32 firmware (PS4 Bluetooth, ESP-IDF $IDF_VERSION)")"
 build_esp32() {
     if [ -z "${IDF_PATH:-}" ] || [ ! -f "${IDF_PATH:-}/export.sh" ]; then
         export IDF_PATH="$TOOLS/esp-idf"
@@ -157,6 +161,22 @@ if [ -z "$ESP32_BIN" ] && [ -f "$FW/prebuilt/vitaicontrol_esp32.bin" ]; then
     t "-> programme précompilé : $ESP32_BIN" "-> prebuilt firmware: $ESP32_BIN"; echo
 fi
 
+# ----------------------------------------------------------- 3/5 Vita app
+step "3/5 $(t "Application PS Vita (VitaSDK)" "PS Vita app (VitaSDK)")"
+VITA_VPK=""
+if [ "${VITA:-ON}" = ON ]; then
+    # in a subshell: build.sh changes PATH
+    if ( bash "$ROOT/vita/build.sh" ) && [ -f "$ROOT/vita/build/VitaIControl.vpk" ]; then
+        VITA_VPK="$ROOT/vita/build/VitaIControl.vpk"
+    else
+        warn "$(t "(application Vita non compilée : VitaSDK manquant ? L'assistant pourra quand même envoyer les réglages à la Vita)" "(Vita app not built: VitaSDK missing? The installer can still send the settings to the Vita)")"
+    fi
+fi
+if [ -z "$VITA_VPK" ] && [ -f "$ROOT/vita/prebuilt/VitaIControl.vpk" ]; then
+    VITA_VPK="$ROOT/vita/prebuilt/VitaIControl.vpk"
+    t "-> application précompilée : $VITA_VPK" "-> prebuilt app: $VITA_VPK"; echo
+fi
+
 [ -n "$S3_BIN$ESP32_BIN" ] || fail "$(t "aucun programme pour la carte : l'assistant ne servirait à rien." "no board firmware at all: the installer would be useless.")"
 
 # esptool: the Arduino one, otherwise the standalone release
@@ -178,7 +198,7 @@ if [ -z "$ESPTOOL_DIR" ]; then
 fi
 
 # ---------------------------------------------------------- 3/4 installer
-step "3/4 $(t "Assistant" "Installer") (Intel + Apple Silicon)"
+step "4/5 $(t "Assistant" "Installer") (Intel + Apple Silicon)"
 SWIFT_SRC="$HERE/VitaIControlInstaller.swift"
 /usr/bin/xcrun swiftc -O -parse-as-library -target arm64-apple-macos13.0 "$SWIFT_SRC" -o "$WORK/installer-arm64"
 if /usr/bin/xcrun swiftc -O -parse-as-library -target x86_64-apple-macos13.0 "$SWIFT_SRC" -o "$WORK/installer-x86_64" 2>/dev/null; then
@@ -189,13 +209,14 @@ else
 fi
 
 # --------------------------------------------------------- 4/4 application
-step "4/4 Application"
+step "5/5 Application"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/firmware" "$APP/Contents/Resources/esptool"
 cp "$WORK/installer" "$APP/Contents/MacOS/VitaIControl"
 [ -n "$S3_BIN" ] && cp "$S3_BIN" "$APP/Contents/Resources/firmware/vitaicontrol_s3.bin"
 [ -n "$ESP32_BIN" ] && cp "$ESP32_BIN" "$APP/Contents/Resources/firmware/vitaicontrol_esp32.bin"
 cp -R "$ESPTOOL_DIR/." "$APP/Contents/Resources/esptool/"
+[ -n "$VITA_VPK" ] && cp "$VITA_VPK" "$APP/Contents/Resources/VitaIControl.vpk"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -249,3 +270,4 @@ echo "Application : $APP"
 echo "$(t "À partager  :" "To share    :") $ZIP"
 [ -n "$S3_BIN" ] || warn "$(t "(sans programme ESP32-S3)" "(without the ESP32-S3 firmware)")"
 [ -n "$ESP32_BIN" ] || warn "$(t "(sans programme ESP32 classique)" "(without the classic ESP32 firmware)")"
+[ -n "$VITA_VPK" ] || warn "$(t "(sans application PS Vita)" "(without the PS Vita app)")"

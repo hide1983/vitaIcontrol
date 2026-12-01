@@ -11,7 +11,7 @@ cd vita
 bash build.sh          # VitaSDK ($VITASDK, /usr/local/vitasdk par défaut) ; installe libvita2d, libpng, zlib avec vdpm
 ```
 
-Résultat : `build/VitaIControl.vpk`. L'installer avec VitaShell (le copier par FTP avec le bouton SELECT, puis ✕ sur le fichier). Application « sûre » : pas de plugin noyau, pas d'autorisation « unsafe ».
+Résultat : `build/VitaIControl.vpk`. L'assistant Mac l'embarque et l'installe sur la Vita à ta place (étape PS Vita) ; à la main : l'installer avec VitaShell (le copier par FTP avec le bouton SELECT, puis ✕ sur le fichier). Application « sûre » : pas de plugin noyau, pas d'autorisation « unsafe ».
 
 ## Sources
 

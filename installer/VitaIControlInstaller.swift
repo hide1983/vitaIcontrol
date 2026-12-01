@@ -5,6 +5,7 @@
 //   firmware/vitaicontrol_s3.bin     ESP32-S3 : manette PS4 filaire (USB) + Xbox sans fil (Bluetooth LE)
 //   firmware/vitaicontrol_esp32.bin  ESP32 classique : manette PS4 sans fil (Bluetooth classique)
 //   esptool/                         l'outil qui écrit dans la carte
+//   VitaIControl.vpk                 l'application PS Vita, installée par le FTP de VitaShell
 // make_release.sh compile ces fichiers et fabrique l'application.
 //
 // Les réglages (Wi-Fi, Bluetooth, noms) sont écrits dans un secteur à part
@@ -517,10 +518,292 @@ final class WifiScanner: NSObject, CLLocationManagerDelegate {
     }
 }
 
-// MARK: - The Vita (VitaShell's FTP server), only to set AirVita to the Wi-Fi controller
+// MARK: - The Vita: VitaShell's FTP server (from the AirVita installer)
 
+/// Minimal FTP control client. VitaShell's server (ftpvita) knows only a
+/// small set of commands (no NLST, no EPSV): commands are sent directly here,
+/// and curl is used only for the transfers (STOR / RETR).
+final class FTPControl {
+    private var fd: Int32 = -1
+    private var buffer = [UInt8]()
+
+    init(ip: String, port: Int, timeout: Int32 = 4000) throws {
+        fd = socket(AF_INET, SOCK_STREAM, 0)
+        if fd < 0 { throw InstallError(L("socket : \(String(cString: strerror(errno)))", "socket: \(String(cString: strerror(errno)))")) }
+        var one: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+        let flags = fcntl(fd, F_GETFL, 0)
+        _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = in_port_t(UInt16(port).bigEndian)
+        guard inet_pton(AF_INET, ip, &addr.sin_addr) == 1 else {
+            closeSocket()
+            throw InstallError(L("Adresse invalide : \(ip)", "Invalid address: \(ip)"))
+        }
+        let r = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        if r != 0 && errno != EINPROGRESS {
+            let e = String(cString: strerror(errno))
+            closeSocket()
+            throw InstallError(L("Connexion à \(ip):\(port) impossible : \(e)", "Cannot connect to \(ip):\(port): \(e)"))
+        }
+        var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+        var err: Int32 = 0
+        var len = socklen_t(MemoryLayout<Int32>.size)
+        if poll(&pfd, 1, timeout) <= 0 || getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) != 0 || err != 0 {
+            closeSocket()
+            throw InstallError(L("Pas de réponse de \(ip):\(port)", "No answer from \(ip):\(port)") + (err != 0 ? " (\(String(cString: strerror(err))))" : ""))
+        }
+        _ = fcntl(fd, F_SETFL, flags & ~O_NONBLOCK)
+    }
+
+    private func closeSocket() {
+        if fd >= 0 { close(fd) }
+        fd = -1
+    }
+
+    deinit {
+        closeSocket()
+    }
+
+    /// One complete reply ("123 text", or a multi-line "123-..." block).
+    func readReply(timeout: TimeInterval) throws -> (code: Int, text: String) {
+        let deadline = Date().addingTimeInterval(timeout)
+        var lines: [String] = []
+        while true {
+            if let nl = buffer.firstIndex(of: 10) {
+                var lineBytes = Array(buffer[..<nl])
+                buffer.removeSubrange(...nl)
+                if lineBytes.last == 13 { lineBytes.removeLast() }
+                let line = String(decoding: lineBytes, as: UTF8.self)
+                lines.append(line)
+                // final line: three digits followed by a space (or nothing)
+                let chars = Array(line)
+                if chars.count >= 3, chars[0...2].allSatisfy({ $0.isNumber }),
+                   chars.count == 3 || chars[3] == " " {
+                    return (Int(String(chars[0...2])) ?? 0, lines.joined(separator: " | "))
+                }
+                continue
+            }
+            let left = deadline.timeIntervalSinceNow
+            if left <= 0 { throw InstallError(L("La Vita ne répond plus (délai dépassé)", "The Vita does not answer any more (timeout)")) }
+            var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+            let n = poll(&pfd, 1, Int32(min(left, 2) * 1000))
+            if n < 0 { throw InstallError(L("Erreur réseau : \(String(cString: strerror(errno)))", "Network error: \(String(cString: strerror(errno)))")) }
+            if n == 0 { continue }
+            var chunk = [UInt8](repeating: 0, count: 1024)
+            let r = recv(fd, &chunk, chunk.count, 0)
+            if r <= 0 { throw InstallError(L("La Vita a fermé la connexion FTP", "The Vita closed the FTP connection")) }
+            buffer += chunk[0..<r]
+        }
+    }
+
+    func send(_ command: String, timeout: TimeInterval = 15) throws -> (code: Int, text: String) {
+        let bytes = Array((command + "\r\n").utf8)
+        let sent = bytes.withUnsafeBytes { Darwin.send(fd, $0.baseAddress, bytes.count, 0) }
+        if sent != bytes.count { throw InstallError(L("Envoi de « \(command) » impossible", "Cannot send \"\(command)\"")) }
+        return try readReply(timeout: timeout)
+    }
+
+    /// Greeting + anonymous login (ftpvita accepts any user).
+    func login() throws {
+        let hello = try readReply(timeout: 5)
+        guard hello.code == 220 else { throw InstallError(L("Réponse inattendue du serveur FTP : \(hello.text)", "Unexpected answer from the FTP server: \(hello.text)")) }
+        let user = try send("USER anonymous")
+        if user.code == 331 || user.code == 332 {
+            let pass = try send("PASS vitaicontrol")
+            guard pass.code / 100 == 2 else { throw InstallError(L("Connexion FTP refusée : \(pass.text)", "FTP login refused: \(pass.text)")) }
+        } else if user.code / 100 != 2 {
+            throw InstallError(L("Connexion FTP refusée : \(user.text)", "FTP login refused: \(user.text)"))
+        }
+    }
+
+    /// Runs a sequence of commands on a fresh connection, off the main thread.
+    static func run(ip: String, _ commands: [(String, TimeInterval)]) async throws -> [(code: Int, text: String)] {
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<[(code: Int, text: String)], Error>) in
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    let c = try FTPControl(ip: ip, port: VitaFTP.port)
+                    try c.login()
+                    var replies: [(code: Int, text: String)] = []
+                    for (cmd, timeout) in commands {
+                        replies.append(try c.send(cmd, timeout: timeout))
+                    }
+                    _ = try? c.send("QUIT", timeout: 2)
+                    cont.resume(returning: replies)
+                } catch {
+                    cont.resume(throwing: error)
+                }
+            }
+        }
+    }
+}
+
+/// VitaShell's FTP server (port 1337): transfers through /usr/bin/curl
+struct VitaFTP {
+    let ip: String
+    static let port = 1337
+
+    private func url(_ path: String) -> String { "ftp://\(ip):\(VitaFTP.port)/\(path)" }
+
+    /// Transfers: no CWD (paths like "ux0:/data" are sent whole), no EPSV.
+    private var curlBase: [String] { ["-s", "-S", "--disable-epsv", "--ftp-method", "nocwd"] }
+
+    /// The FTP server answers and accepts the login. nil = OK, else the reason.
+    func check() async -> String? {
+        do {
+            _ = try await FTPControl.run(ip: ip, [])
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    /// remoteDir like "ux0:/data" (no trailing slash)
+    func upload(_ local: URL, to remoteDir: String) async throws {
+        let r = await runProcess("/usr/bin/curl", curlBase + ["--max-time", "900", "-T", local.path, url(remoteDir + "/")])
+        if r.status != 0 {
+            throw InstallError(L("Envoi de \(local.lastPathComponent) vers \(remoteDir) impossible (curl \(r.status)) \(r.output.trimmingCharacters(in: .whitespacesAndNewlines))", "Cannot send \(local.lastPathComponent) to \(remoteDir) (curl \(r.status)) \(r.output.trimmingCharacters(in: .whitespacesAndNewlines))"))
+        }
+    }
+
+    /// nil if the file does not exist
+    func download(_ remotePath: String) async -> Data? {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let r = await runProcess("/usr/bin/curl", curlBase + ["--max-time", "20", "-o", tmp.path, url(remotePath)])
+        if r.status != 0 { return nil }
+        return try? Data(contentsOf: tmp)
+    }
+
+    func uploadData(_ data: Data, name: String, to remoteDir: String) async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent(name)
+        try data.write(to: file)
+        try await upload(file, to: remoteDir)
+    }
+
+    /// One raw FTP command (PROM, DELE, MKD...) on its own connection.
+    func command(_ cmd: String, timeout: TimeInterval = 30) async -> (ok: Bool, text: String) {
+        do {
+            let r = try await FTPControl.run(ip: ip, [(cmd, timeout)])
+            let reply = r.first ?? (code: 0, text: "")
+            return (reply.code / 100 == 2, reply.text)
+        } catch {
+            return (false, error.localizedDescription)
+        }
+    }
+
+    /// Creates a directory (ftp path like "/ux0:/data/VitaIControl"); an existing one is fine.
+    func makeDirectory(_ path: String) async {
+        _ = await command("MKD \(path)")
+    }
+}
+
+/// Finds the Vita: hosts answering an FTP greeting on port 1337 (VitaShell)
+enum VitaScanner {
+    static func scan(progress: @escaping (Double) -> Void) -> [String] {
+        var candidates: [UInt32] = []
+        for net in Board.localNetworks() {
+            // at most the /24 around this Mac; skip link-local 169.254.x.x
+            if net.ip >> 16 == 0xA9FE { continue }
+            let mask = max(net.mask, 0xFFFF_FF00)
+            let base = net.ip & mask
+            let count = ~mask
+            if count < 2 { continue }
+            for host in 1..<count where base + host != net.ip {
+                candidates.append(base + host)
+            }
+        }
+        var found: [String] = []
+        let batch = 100   // stays far below the 256 open files of an app
+        var done = 0
+        var start = 0
+        while start < candidates.count {
+            let slice = Array(candidates[start..<min(start + batch, candidates.count)])
+            found += probe(slice)
+            start += batch
+            done += slice.count
+            progress(Double(done) / Double(max(candidates.count, 1)))
+        }
+        return found
+    }
+
+    private static func probe(_ hosts: [UInt32]) -> [String] {
+        var fds: [Int32] = []
+        var addrs: [UInt32] = []
+        for host in hosts {
+            let fd = socket(AF_INET, SOCK_STREAM, 0)
+            if fd < 0 { continue }
+            _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK)
+            var addr = sockaddr_in()
+            addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            addr.sin_family = sa_family_t(AF_INET)
+            addr.sin_port = in_port_t(UInt16(VitaFTP.port).bigEndian)
+            addr.sin_addr.s_addr = host.bigEndian
+            _ = withUnsafePointer(to: &addr) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
+            }
+            fds.append(fd)
+            addrs.append(host)
+        }
+        defer { for fd in fds { close(fd) } }
+
+        // wait for the connections, then for the "220" greeting
+        var connected = Set<Int>()
+        var greeted: [String] = []
+        let deadline = Date().addingTimeInterval(2.5)
+        var pending = Set(0..<fds.count)
+        while !pending.isEmpty && Date() < deadline {
+            let indexes = Array(pending)
+            var pfds = indexes.map { pollfd(fd: fds[$0], events: Int16(connected.contains($0) ? POLLIN : POLLOUT), revents: 0) }
+            let n = poll(&pfds, nfds_t(pfds.count), 200)
+            if n <= 0 { continue }
+            for (k, pfd) in pfds.enumerated() where pfd.revents != 0 {
+                let i = indexes[k]
+                if !connected.contains(i) {
+                    var err: Int32 = 0
+                    var len = socklen_t(MemoryLayout<Int32>.size)
+                    getsockopt(fds[i], SOL_SOCKET, SO_ERROR, &err, &len)
+                    if err == 0 && (pfd.revents & Int16(POLLOUT)) != 0 { connected.insert(i) } else { pending.remove(i) }
+                } else {
+                    var buf = [UInt8](repeating: 0, count: 128)
+                    let r = recv(fds[i], &buf, buf.count, 0)
+                    if r > 0, String(decoding: buf[0..<r], as: UTF8.self).hasPrefix("220") {
+                        greeted.append(Board.ipString(addrs[i]))
+                    }
+                    pending.remove(i)
+                }
+            }
+        }
+        return greeted
+    }
+}
+
+/// key=value configuration files on the Vita
 enum VitaConfig {
-    static let path = "ux0:/data/AirVita/config.txt"
+    static let appDir = "ux0:/data/VitaIControl"
+    static let appPath = "ux0:/data/VitaIControl/config.txt"
+    static let airVitaPath = "ux0:/data/AirVita/config.txt"
+
+    /// value of a key, nil if absent
+    static func value(_ key: String, in text: String) -> String? {
+        for line in text.components(separatedBy: "\n") {
+            let parts = line.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            if parts.count == 2 && parts[0] == key { return parts[1] }
+        }
+        return nil
+    }
 
     /// key=value lines: changes the given keys, adds the missing ones
     static func update(_ text: String, with values: [String: String]) -> String {
@@ -542,7 +825,7 @@ enum VitaConfig {
 // MARK: - Steps
 
 enum Step: Int, CaseIterable, Identifiable {
-    case welcome, board, bluetooth, wifi, program, vita
+    case welcome, board, bluetooth, wifi, program, vita, done
     var id: Int { rawValue }
     var title: String {
         switch self {
@@ -552,6 +835,7 @@ enum Step: Int, CaseIterable, Identifiable {
         case .wifi: return "Wi-Fi"
         case .program: return L("Programmer", "Program")
         case .vita: return "PS Vita"
+        case .done: return L("Jouer", "Play")
         }
     }
     var icon: String {
@@ -562,6 +846,7 @@ enum Step: Int, CaseIterable, Identifiable {
         case .wifi: return "wifi"
         case .program: return "square.and.arrow.down.on.square"
         case .vita: return "gamecontroller"
+        case .done: return "checkmark.seal"
         }
     }
 }
@@ -610,11 +895,28 @@ final class InstallerModel: ObservableObject {
 
     // Vita
     @Published var vitaIP: String = UserDefaults.standard.string(forKey: "vitaIP") ?? ""
+    @Published var foundVitas: [String] = []
+    @Published var scanProgress: Double?
+    @Published var vitaReachable: Bool?
+    @Published var vitaDone = false
+    @Published var installVitaApp = true
+    @Published var alsoAirVita = false
+    @Published var airVitaPresent = false
+    /// address of the board found on the Wi-Fi (join mode)
+    @Published var boardIP: String?
 
     let resources = Bundle.main.resourceURL ?? URL(fileURLWithPath: ".")
     var esptool: URL { resources.appendingPathComponent("esptool/esptool") }
     func firmware(for chip: Chip) -> URL { resources.appendingPathComponent("firmware/" + chip.firmwareName) }
     var esptoolAvailable: Bool { FileManager.default.isExecutableFile(atPath: esptool.path) }
+    var vitaApp: URL { resources.appendingPathComponent("VitaIControl.vpk") }
+    var vitaAppAvailable: Bool { FileManager.default.fileExists(atPath: vitaApp.path) }
+    var ftp: VitaFTP { VitaFTP(ip: vitaIP.trimmingCharacters(in: .whitespaces)) }
+
+    /// what the Vita app (and AirVita) should use as the board's address
+    var boardAddressForVita: String? {
+        wifiMode == .accessPoint ? "192.168.4.1" : boardIP
+    }
     func firmwareAvailable(for chip: Chip) -> Bool { FileManager.default.fileExists(atPath: firmware(for: chip).path) }
 
     /// AP password: 10 easy-to-type characters
@@ -869,6 +1171,7 @@ final class InstallerModel: ObservableObject {
             }
             for p in list { self.say(L("Carte « \(p.name) » à \(p.ip)\(p.state.isEmpty ? "" : " (\(p.state))")", "Board \"\(p.name)\" at \(p.ip)\(p.state.isEmpty ? "" : " (\(p.state))")")) }
             self.boardFound = L("« \(b.name) » à \(b.ip)", "\"\(b.name)\" at \(b.ip)")
+            self.boardIP = b.ip
         }
     }
 
@@ -919,26 +1222,95 @@ final class InstallerModel: ObservableObject {
 
     // MARK: the Vita
 
-    /// AirVita: Wi-Fi controller, with the board's address (pad_ip)
-    func configureVita(boardIP: String) {
-        perform(L("Réglage d'AirVita sur la Vita", "Setting AirVita on the Vita")) {
-            let ip = self.vitaIP.trimmingCharacters(in: .whitespaces)
-            guard !ip.isEmpty else { throw InstallError(L("Indique l'adresse de la Vita (affichée par VitaShell après SELECT).", "Enter the Vita's address (shown by VitaShell after SELECT).")) }
-            UserDefaults.standard.set(ip, forKey: "vitaIP")
-            let url = "ftp://\(ip):1337/\(VitaConfig.path)"
-            let get = await runProcess("/usr/bin/curl", ["-s", "--connect-timeout", "5", "-m", "20", url])
-            let current = get.status == 0 ? get.output : ""
-            var values = ["pad": "wifi"]
-            if !boardIP.isEmpty { values["pad_ip"] = boardIP }
-            let text = VitaConfig.update(current, with: values)
-            let file = FileManager.default.temporaryDirectory.appendingPathComponent("config-\(UUID().uuidString).txt")
-            try Data(text.utf8).write(to: file)
-            defer { try? FileManager.default.removeItem(at: file) }
-            let put = await runProcess("/usr/bin/curl", ["-s", "--connect-timeout", "5", "-m", "30", "--ftp-create-dirs", "-T", file.path, url])
-            guard put.status == 0 else {
-                throw InstallError(L("La Vita ne répond pas à \(ip) : ouvre VitaShell et appuie sur SELECT (serveur FTP), sur le même Wi-Fi que ce Mac.", "The Vita does not answer at \(ip): open VitaShell and press SELECT (FTP server), on the same Wi-Fi as this Mac."))
+    func scanVita() {
+        perform(L("Recherche de la PS Vita sur le réseau", "Looking for the PS Vita on the network")) {
+            self.scanProgress = 0
+            let found = await withCheckedContinuation { (cont: CheckedContinuation<[String], Never>) in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let r = VitaScanner.scan { p in
+                        Task { @MainActor in self.scanProgress = p }
+                    }
+                    cont.resume(returning: r)
+                }
             }
-            self.say(L("✔︎ AirVita réglé : manette Wi-Fi\(boardIP.isEmpty ? "" : ", carte à \(boardIP)"). Relance AirVita.", "✔︎ AirVita set: Wi-Fi controller\(boardIP.isEmpty ? "" : ", board at \(boardIP)"). Restart AirVita."))
+            self.scanProgress = nil
+            self.foundVitas = found
+            if let first = found.first {
+                self.vitaIP = first
+                self.say(L("PS Vita trouvée : \(first)", "PS Vita found: \(first)"))
+                await self.checkVita()
+            } else {
+                throw InstallError(L("Aucune PS Vita trouvée. Vérifie que VitaShell affiche bien sa fenêtre FTP (bouton SELECT) et que la Vita est sur le même Wi-Fi que le Mac, ou tape l'adresse affichée par VitaShell.", "No PS Vita found. Check that VitaShell shows its FTP window (SELECT button) and that the Vita is on the same Wi-Fi as the Mac, or type the address shown by VitaShell."))
+            }
+        }
+    }
+
+    func checkVita() async {
+        UserDefaults.standard.set(vitaIP, forKey: "vitaIP")
+        let problem = await ftp.check()
+        vitaReachable = problem == nil
+        say(problem == nil ? L("Connexion FTP à \(vitaIP) : OK", "FTP connection to \(vitaIP): OK") : L("Connexion FTP à \(vitaIP) impossible : \(problem!)", "FTP connection to \(vitaIP) failed: \(problem!)"))
+        if problem == nil {
+            airVitaPresent = await ftp.download(VitaConfig.airVitaPath) != nil
+        }
+    }
+
+    /// installs the Vita app (VitaShell's "PROM" command) and writes its settings
+    func installOnVita() {
+        perform(L("Installation sur la PS Vita", "Installing on the PS Vita")) {
+            let ftp = self.ftp
+            guard !ftp.ip.isEmpty else {
+                throw InstallError(L("Indique l'adresse de la Vita (affichée par VitaShell après SELECT), ou « Rechercher ».", "Enter the Vita's address (shown by VitaShell after SELECT), or \"Search\"."))
+            }
+            if let problem = await ftp.check() {
+                throw InstallError(L("La PS Vita ne répond pas (\(problem)). Ouvre VitaShell, appuie sur SELECT, et vérifie l'adresse \(ftp.ip).", "The PS Vita does not answer (\(problem)). Open VitaShell, press SELECT, and check the address \(ftp.ip)."))
+            }
+            UserDefaults.standard.set(ftp.ip, forKey: "vitaIP")
+            let airVitaText = await ftp.download(VitaConfig.airVitaPath).map { String(decoding: $0, as: UTF8.self) }
+            self.airVitaPresent = airVitaText != nil
+
+            // 1. the application
+            if self.installVitaApp {
+                guard self.vitaAppAvailable else {
+                    throw InstallError(L("Cette version de l'assistant ne contient pas l'application Vita (make_release.sh n'a pas pu la compiler : VitaSDK manquant ?).", "This version of the installer does not contain the Vita app (make_release.sh could not build it: VitaSDK missing?)."))
+                }
+                self.busyText = L("Envoi de VitaIControl à la Vita...", "Sending VitaIControl to the Vita...")
+                try await ftp.upload(self.vitaApp, to: "ux0:/data")
+                self.say(L("VitaIControl.vpk envoyé", "VitaIControl.vpk sent"))
+                self.busyText = L("Installation sur la Vita (jusqu'à une minute)...", "Installing on the Vita (up to a minute)...")
+                let prom = await ftp.command("PROM ux0:/data/VitaIControl.vpk", timeout: 300)
+                if !prom.ok {
+                    throw InstallError(L("VitaShell n'a pas pu installer l'application (\(prom.text)). Vérifie que VitaShell est à jour et toujours sur sa fenêtre FTP, puis réessaie.", "VitaShell could not install the app (\(prom.text)). Check that VitaShell is up to date and still on its FTP window, then try again."))
+                }
+                self.say(L("Application installée (\(prom.text))", "App installed (\(prom.text))"))
+                _ = await ftp.command("DELE /ux0:/data/VitaIControl.vpk")
+            }
+
+            // 2. its settings: the board's address, the language, and the Vita's
+            //    identity taken from AirVita (a board paired with AirVita accepts it)
+            self.busyText = L("Réglages de l'application...", "App settings...")
+            let current = await ftp.download(VitaConfig.appPath).map { String(decoding: $0, as: UTF8.self) } ?? ""
+            var values = ["lang": Lang.shared.code]
+            values["pad_ip"] = self.boardAddressForVita ?? (VitaConfig.value("pad_ip", in: current) ?? "")
+            if VitaConfig.value("token", in: current) == nil,
+               let token = airVitaText.flatMap({ VitaConfig.value("agent_token", in: $0) }), token.count == 32 {
+                values["token"] = token
+            }
+            await ftp.makeDirectory("/" + VitaConfig.appDir)
+            try await ftp.uploadData(Data(VitaConfig.update(current, with: values).utf8), name: "config.txt", to: VitaConfig.appDir)
+            self.say(L("Réglages écrits : \(VitaConfig.appPath)", "Settings written: \(VitaConfig.appPath)")
+                     + (values["pad_ip"].map { $0.isEmpty ? "" : " (pad_ip=\($0))" } ?? ""))
+
+            // 3. optionally AirVita: Wi-Fi controller
+            if self.alsoAirVita, let text = airVitaText {
+                var av = ["pad": "wifi"]
+                if let ip = self.boardAddressForVita { av["pad_ip"] = ip }
+                try await ftp.uploadData(Data(VitaConfig.update(text, with: av).utf8), name: "config.txt", to: "ux0:/data/AirVita")
+                self.say(L("AirVita réglé : manette Wi-Fi", "AirVita set: Wi-Fi controller"))
+            }
+
+            self.vitaDone = true
+            self.say(L("✔︎ PS Vita prête", "✔︎ PS Vita ready"))
         }
     }
 }
@@ -1013,6 +1385,7 @@ struct ContentView: View {
         switch s {
         case .board: return model.chip == .esp32s3 || model.chip == .esp32
         case .program: return model.programmed
+        case .vita: return model.vitaDone
         default: return false
         }
     }
@@ -1025,6 +1398,7 @@ struct ContentView: View {
         case .wifi: WifiPage()
         case .program: ProgramPage()
         case .vita: VitaPage()
+        case .done: DonePage()
         }
     }
 
@@ -1102,7 +1476,7 @@ struct WelcomePage: View {
         }
         Box(title: L("Ce qu'il te faut", "What you need")) {
             LT("• La carte et un câble USB **de données** (pas seulement de charge).", "• The board and a USB **data** cable (not a charge-only one).")
-            LT("• Sur la Vita : **AirVita** réglé sur la manette Wi-Fi (`pad=wifi`), comme pour l'adaptateur AirVita Pad.", "• On the Vita: **AirVita** set to the Wi-Fi controller (`pad=wifi`), as for the AirVita Pad adapter.")
+            LT("• Une PS Vita modifiée avec **VitaShell** : l'assistant y installe l'application **VitaIControl** par le Wi-Fi.", "• A modded PS Vita with **VitaShell**: the installer puts the **VitaIControl** app on it over Wi-Fi.")
         }
         NextButton(to: .board)
     }
@@ -1418,43 +1792,119 @@ struct ProgramPage: View {
 
 struct VitaPage: View {
     @EnvironmentObject var model: InstallerModel
-    @State private var boardIP = ""
 
     var body: some View {
-        LT("La PS Vita", "The PS Vita").font(.largeTitle.bold())
-        Box(title: L("1. Le Wi-Fi de la Vita", "1. The Vita's Wi-Fi")) {
-            if model.wifiMode == .accessPoint {
-                LT("Sur la Vita : **Paramètres > Réseau > Paramètres Wi-Fi**, choisis « \(model.apSSID) » et tape le mot de passe du point d'accès.", "On the Vita: **Settings > Network > Wi-Fi Settings**, choose \"\(model.apSSID)\" and type the access point password.")
-                LT("La carte a l'adresse **192.168.4.1** sur ce réseau.", "The board has the address **192.168.4.1** on this network.")
-                    .foregroundColor(.secondary)
-            } else {
-                LT("La Vita doit être sur le même Wi-Fi que la carte (« \(model.staSSID) »).", "The Vita must be on the same Wi-Fi as the board (\"\(model.staSSID)\").")
+        LT("Installer sur la PS Vita", "Install on the PS Vita").font(.largeTitle.bold())
+        LT("L'assistant envoie l'application **VitaIControl** à la Vita et la règle pour ta carte. Il passe par le serveur FTP de **VitaShell**, sur le même Wi-Fi que ce Mac.", "The installer sends the **VitaIControl** app to the Vita and sets it up for your board. It goes through **VitaShell**'s FTP server, on the same Wi-Fi as this Mac.")
+            .fixedSize(horizontal: false, vertical: true)
+        if model.wifiMode == .accessPoint {
+            Label(L("Ta carte est en point d'accès : fais cette étape **avant** de connecter la Vita au Wi-Fi de la carte (la Vita et ce Mac doivent être sur ta box pour le FTP).", "Your board is in access point mode: do this step **before** connecting the Vita to the board's Wi-Fi (the Vita and this Mac must be on your router for FTP)."),
+                  systemImage: "info.circle")
+                .foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        if !model.vitaAppAvailable {
+            Label(L("Cette version de l'assistant ne contient pas l'application Vita : recompile-la avec make_release.sh (VitaSDK nécessaire). Les réglages peuvent quand même être envoyés.", "This version of the installer does not contain the Vita app: rebuild it with make_release.sh (VitaSDK needed). The settings can still be sent."),
+                  systemImage: "exclamationmark.triangle")
+                .foregroundColor(.orange)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        Box(title: L("1. Sur la Vita", "1. On the Vita")) {
+            LT("• Ouvre **VitaShell** et appuie sur **SELECT** : une fenêtre « FTP » affiche une adresse (par exemple 192.168.1.23:1337).", "• Open **VitaShell** and press **SELECT**: an \"FTP\" window shows an address (for example 192.168.1.23:1337).")
+            LT("• Laisse cette fenêtre ouverte et la Vita allumée pendant l'installation.", "• Leave this window open and the Vita on during the installation.")
+        }
+        Box(title: L("2. Trouver la Vita", "2. Find the Vita")) {
+            HStack {
+                Button(L("Rechercher automatiquement", "Search automatically")) { model.scanVita() }
+                    .disabled(model.busy)
+                if let p = model.scanProgress {
+                    ProgressView(value: p).frame(width: 140)
+                }
+            }
+            HStack {
+                LT("ou adresse affichée par VitaShell :", "or address shown by VitaShell:")
+                TextField("192.168.1.23", text: $model.vitaIP)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 150)
+                    .onSubmit { Task { await model.checkVita() } }
+                Button(L("Tester", "Test")) { Task { await model.checkVita() } }
+                    .disabled(model.busy || model.vitaIP.isEmpty)
+                if let ok = model.vitaReachable {
+                    Image(systemName: ok ? "checkmark.circle.fill" : "xmark.circle.fill")
+                        .foregroundColor(ok ? .green : .red)
+                }
+            }
+            if model.foundVitas.count > 1 {
+                Picker(L("Plusieurs Vita trouvées :", "Several Vitas found:"), selection: $model.vitaIP) {
+                    ForEach(model.foundVitas, id: \.self) { Text($0).tag($0) }
+                }
+                .frame(width: 320)
             }
         }
-        Box(title: L("2. AirVita en manette Wi-Fi", "2. AirVita as a Wi-Fi controller")) {
-            LT("La carte parle le même langage que l'adaptateur **AirVita Pad** : dans AirVita, la manette doit être en **Wi-Fi** (`pad=wifi` dans `ux0:data/AirVita/config.txt`). AirVita trouve la carte tout seul ; sinon, donne son adresse (`pad_ip=`).", "The board speaks the same language as the **AirVita Pad** adapter: in AirVita, the controller must be set to **Wi-Fi** (`pad=wifi` in `ux0:data/AirVita/config.txt`). AirVita finds the board by itself; otherwise, give it its address (`pad_ip=`).")
-            LT("L'assistant peut le régler pour toi : ouvre **VitaShell** sur la Vita et appuie sur **SELECT** (serveur FTP), sur le même Wi-Fi que ce Mac.", "The installer can set it for you: open **VitaShell** on the Vita and press **SELECT** (FTP server), on the same Wi-Fi as this Mac.")
-                .font(.caption).foregroundColor(.secondary)
-            HStack {
-                LT("Adresse de la Vita :", "Vita's address:")
-                TextField("192.168.1.20", text: $model.vitaIP).textFieldStyle(.roundedBorder).frame(width: 150)
-                LT("Adresse de la carte :", "Board's address:")
-                TextField(L("automatique", "automatic"), text: $boardIP).textFieldStyle(.roundedBorder).frame(width: 130)
-            }
-            Button(L("Régler AirVita sur la Vita", "Set AirVita on the Vita")) { model.configureVita(boardIP: boardIP.trimmingCharacters(in: .whitespaces)) }
-                .disabled(model.busy)
-            if model.wifiMode == .accessPoint {
-                LT("En mode point d'accès, le Mac n'est pas sur le Wi-Fi de la carte : règle la Vita **avant** de la connecter au point d'accès (adresse de la carte : 192.168.4.1).", "In access point mode, the Mac is not on the board's Wi-Fi: set the Vita **before** connecting it to the access point (board address: 192.168.4.1).")
+        Box(title: L("3. Installer", "3. Install")) {
+            Toggle(L("Installer (ou mettre à jour) l'application VitaIControl", "Install (or update) the VitaIControl app"), isOn: $model.installVitaApp)
+                .disabled(!model.vitaAppAvailable)
+            Toggle(L("Régler aussi AirVita en manette Wi-Fi", "Also set AirVita to the Wi-Fi controller"), isOn: $model.alsoAirVita)
+                .disabled(!model.airVitaPresent)
+            if let ip = model.boardAddressForVita {
+                LT("Adresse de la carte donnée à la Vita : **\(ip)**", "Board address given to the Vita: **\(ip)**")
+                    .font(.caption).foregroundColor(.secondary)
+            } else {
+                LT("La Vita cherchera la carte toute seule sur le Wi-Fi (« Chercher la carte sur le Wi-Fi » à l'étape Programmer donne son adresse fixe).", "The Vita will look for the board by itself on the Wi-Fi (\"Look for the board on the Wi-Fi\" at the Program step gives its fixed address).")
                     .font(.caption).foregroundColor(.secondary)
             }
+            Button(model.vitaDone ? L("Réinstaller sur la Vita", "Reinstall on the Vita") : L("Installer sur la Vita", "Install on the Vita")) { model.installOnVita() }
+                .controlSize(.large)
+                .keyboardShortcut(.defaultAction)
+                .disabled(model.busy || model.vitaIP.isEmpty)
         }
-        Box(title: L("3. Jouer", "3. Play")) {
-            LT("Lance AirVita : la tuile de la manette Wi-Fi passe au vert quand la carte est trouvée. Les touches de la Vita arrivent au Mac, à l'iPad ou à l'iPhone.", "Start AirVita: the Wi-Fi controller tile turns green once the board is found. The Vita's buttons reach the Mac, iPad or iPhone.")
-            LT("La carte retient la **première Vita** qui lui parle. Pour en changer : maintiens **BOOT 3 secondes**.", "The board remembers the **first Vita** that talks to it. To change: hold **BOOT for 3 seconds**.")
+        if model.vitaDone {
+            Label(L("C'est installé : ferme la fenêtre FTP de VitaShell.", "It is installed: close VitaShell's FTP window."), systemImage: "checkmark.circle.fill")
+                .foregroundColor(.green)
+        }
+        NextButton(to: .done)
+    }
+}
+
+struct DonePage: View {
+    @EnvironmentObject var model: InstallerModel
+
+    var body: some View {
+        LT("Jouer !", "Play!").font(.largeTitle.bold())
+        Box(title: L("1. Le Wi-Fi de la Vita", "1. The Vita's Wi-Fi")) {
+            if model.wifiMode == .accessPoint {
+                LT("Sur la Vita : **Paramètres > Réseau > Paramètres Wi-Fi**, choisis « \(model.apSSID) » et tape le mot de passe **\(model.apPassword.isEmpty ? L("(aucun)", "(none)") : model.apPassword)**.", "On the Vita: **Settings > Network > Wi-Fi Settings**, choose \"\(model.apSSID)\" and type the password **\(model.apPassword.isEmpty ? L("(aucun)", "(none)") : model.apPassword)**.")
+                    .textSelection(.enabled)
+            } else {
+                LT("La Vita doit être sur le même Wi-Fi que la carte : « \(model.staSSID) ».", "The Vita must be on the same Wi-Fi as the board: \"\(model.staSSID)\".")
+            }
+        }
+        Box(title: L("2. La carte", "2. The board")) {
+            switch model.chip {
+            case .esp32:
+                LT("Alimente la carte (n'importe quel chargeur USB), puis appaire « \(model.effectiveBluetoothName) » dans les **Réglages > Bluetooth** du Mac, de l'iPad ou de l'iPhone.", "Power the board (any USB charger), then pair \"\(model.effectiveBluetoothName)\" in the **Settings > Bluetooth** of the Mac, iPad or iPhone.")
+            case .esp32s3:
+                LT("**Filaire** : branche la prise USB native de la carte au Mac, à l'iPad ou à l'iPhone (manette PS4).", "**Wired**: plug the board's native USB port into the Mac, iPad or iPhone (PS4 controller).")
+                if model.bluetooth {
+                    LT("**Sans fil** : alimente la carte avec un chargeur, puis appaire « \(model.effectiveBluetoothName) » dans les réglages Bluetooth (\(model.bluetoothKind)).", "**Wireless**: power the board from a charger, then pair \"\(model.effectiveBluetoothName)\" in the Bluetooth settings (\(model.bluetoothKind)).")
+                }
+            default:
+                LT("Programme d'abord la carte (étapes Carte à Programmer).", "Program the board first (Board to Program steps).")
+            }
+        }
+        Box(title: L("3. Sur la Vita", "3. On the Vita")) {
+            LT("Lance **VitaIControl** : le voyant passe au vert quand la carte est trouvée et qu'un appareil voit la manette. Les touches de la Vita arrivent alors au Mac, à l'iPad ou à l'iPhone.", "Start **VitaIControl**: the light turns green once the board is found and a device sees the controller. The Vita's buttons then reach the Mac, iPad or iPhone.")
+            LT("Pavé arrière : haut = L2 / R2, bas = L3 / R3 · boutons PS et pavé tactile à l'écran · SELECT + START 2 s pour quitter.", "Rear touchpad: top = L2 / R2, bottom = L3 / R3 · PS and touchpad buttons on screen · SELECT + START 2 s to quit.")
+                .font(.caption).foregroundColor(.secondary)
+            LT("La carte retient la **première Vita** qui lui parle. Pour en changer : maintiens **BOOT 3 secondes** sur la carte.", "The board remembers the **first Vita** that talks to it. To change: hold **BOOT for 3 seconds** on the board.")
                 .font(.caption).foregroundColor(.secondary)
         }
+        Box(title: L("Soutenir le projet", "Support the project")) {
+            LT("VitaIControl est gratuit. Si tu l'apprécies, tu peux soutenir son développement en offrant un café.", "VitaIControl is free. If you like it, you can support its development with a coffee.")
+            Link(L("☕ Offrir un café (buymeacoffee.com/hide1983)", "☕ Buy me a coffee (buymeacoffee.com/hide1983)"),
+                 destination: URL(string: "https://buymeacoffee.com/hide1983")!)
+        }
         Button(L("Quitter l'assistant", "Quit the installer")) { NSApp.terminate(nil) }
-            .onAppear { if boardIP.isEmpty && model.wifiMode == .accessPoint { boardIP = "192.168.4.1" } }
     }
 }
 

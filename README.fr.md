@@ -15,7 +15,7 @@ PS Vita ──Wi-Fi──► carte ESP32 ───┼── Bluetooth LE ──�
 
 Le projet contient trois parties :
 
-- **VitaIControl pour Mac** : un assistant qui programme la carte (programme + réglages Wi-Fi et Bluetooth), sans Arduino, sans Terminal.
+- **VitaIControl pour Mac** : un assistant qui fait tout : il programme la carte (programme + réglages Wi-Fi et Bluetooth) et installe l'application sur la Vita, sans Arduino, sans Terminal, sans client FTP.
 - **Les programmes des cartes** : ESP32-S3 (filaire + Bluetooth LE) et ESP32 classique (Bluetooth classique).
 - **VitaIControl pour PS Vita** : une application simple qui se connecte au Wi-Fi et fait de la Vita une manette.
 
@@ -61,10 +61,8 @@ Carte ESP32-S3 testée : **ESP32-S3 Mini** (une seule prise USB-C, LED RGB sur G
 
 ## Installation rapide
 
-1. **Fabriquer l'assistant** (voir [Fabriquer soi-même](#fabriquer-soi-même)) : `bash installer/make_release.sh`, puis ouvrir `installer/dist/VitaIControl.app`.
-2. **Programmer la carte** : la brancher au Mac, suivre les étapes **Carte → Bluetooth → Wi-Fi → Programmer**.
-3. **Installer l'application Vita** : `bash vita/build.sh`, puis copier `vita/build/VitaIControl.vpk` sur la Vita avec VitaShell (FTP : bouton SELECT) et l'installer (✕ sur le fichier).
-4. **Connecter** : la Vita sur le Wi-Fi de la carte (ou le même réseau qu'elle), lancer **VitaIControl** sur la Vita, puis brancher la carte en USB (ESP32-S3) ou l'appairer en Bluetooth.
+1. **Fabriquer l'assistant** (voir [Fabriquer soi-même](#fabriquer-soi-même)) : `bash installer/make_release.sh`, puis ouvrir `installer/dist/VitaIControl.app`. Il contient les programmes des cartes et l'application Vita.
+2. **Suivre ses étapes** : **Carte → Bluetooth → Wi-Fi → Programmer** (carte branchée au Mac), puis **PS Vita** (ouvrir VitaShell et appuyer sur SELECT : l'assistant trouve la Vita, installe l'application et la règle pour ta carte), puis **Jouer** (ce qu'il reste à faire, pas à pas).
 
 ## Wi-Fi : deux modes
 
@@ -87,7 +85,8 @@ Sans réglages de l'assistant, la carte crée le point d'accès `VitaIControl-XX
 | **Bluetooth** | activer ou non ; type de manette (ESP32-S3) ; nom (vide = celui d'une vraie manette) ; oublier les appairages |
 | **Wi-Fi** | rejoindre un réseau (liste des réseaux, mot de passe repris du trousseau du Mac) ou point d'accès (nom, mot de passe, canal) |
 | **Programmer** | programme + réglages, ou **seulement les réglages** (garde le programme et les appairages) ; journal de la carte ; recherche de la carte sur le Wi-Fi |
-| **PS Vita** | règle AirVita (`pad=wifi`, `pad_ip=`) par le serveur FTP de VitaShell, si on utilise AirVita plutôt que l'application VitaIControl |
+| **PS Vita** | trouve la Vita (serveur FTP de VitaShell, bouton SELECT), **installe l'application VitaIControl** (commande d'installation de VitaShell) et écrit ses réglages (adresse de la carte, langue, identité de la Vita reprise d'AirVita) ; peut aussi régler AirVita en manette Wi-Fi |
+| **Jouer** | les dernières étapes : Wi-Fi de la Vita (avec le mot de passe du point d'accès), brancher ou appairer la carte, lancer l'application |
 
 Les appairages (Vita et appareils Bluetooth) **survivent à une reprogrammation** : l'assistant n'écrit pas dans la zone NVS (0x9000–0xE000), sauf si « oublier les appairages » est coché.
 
@@ -162,7 +161,7 @@ cd vita && bash build.sh                  # -> vita/build/VitaIControl.vpk
 | Programme ESP32 classique | **ESP-IDF 6.1.1** (`$IDF_PATH`, sinon téléchargé dans `installer/.tools`, ~2 Go) et **Python 3.10+** (`brew install python@3.12`). Les bibliothèques d'Arduino n'incluent pas le Bluetooth classique « HID device ». |
 | Application Vita | [VitaSDK](https://vitasdk.org) avec `libvita2d`, `libpng`, `zlib` (installés par `vdpm`), `cmake` |
 
-Si un programme de carte ne compile pas, `make_release.sh` prend celui de `firmware/prebuilt/` (le programme ESP32-S3 y est fourni). Options : `S3=OFF`, `ESP32=OFF`, `IDF_PATH=…`, `VIC_LANG=fr|en`.
+`make_release.sh` fabrique tout, application Vita comprise (étape 3/5, avec `vita/build.sh`), et met le tout dans l'assistant. Si un programme de carte ne compile pas, `make_release.sh` prend celui de `firmware/prebuilt/` (le programme ESP32-S3 y est fourni). Sans VitaSDK, l'assistant est fabriqué sans l'application Vita (il peut quand même envoyer les réglages). Options : `S3=OFF`, `ESP32=OFF`, `VITA=OFF`, `IDF_PATH=…`, `VITASDK=…`, `VIC_LANG=fr|en`.
 
 Programmer une carte à la main (sans l'assistant) : voir [firmware/README.fr.md](firmware/README.fr.md).
 

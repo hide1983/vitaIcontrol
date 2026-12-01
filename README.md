@@ -15,7 +15,7 @@ PS Vita ──Wi-Fi──► ESP32 board ───┼── Bluetooth LE ──�
 
 The project has three parts:
 
-- **VitaIControl for Mac**: an installer that programs the board (firmware + Wi-Fi and Bluetooth settings), with no Arduino and no Terminal.
+- **VitaIControl for Mac**: an installer that does everything: programs the board (firmware + Wi-Fi and Bluetooth settings) and installs the Vita app, with no Arduino, no Terminal and no FTP client.
 - **The board firmware**: ESP32-S3 (wired + Bluetooth LE) and classic ESP32 (classic Bluetooth).
 - **VitaIControl for PS Vita**: a simple app that connects to the Wi-Fi and turns the Vita into a controller.
 
@@ -61,10 +61,8 @@ Tested ESP32-S3 board: **ESP32-S3 Mini** (single USB-C port, RGB LED on GPIO 21)
 
 ## Quick start
 
-1. **Build the installer** (see [Building it yourself](#building-it-yourself)): `bash installer/make_release.sh`, then open `installer/dist/VitaIControl.app`.
-2. **Program the board**: plug it into the Mac, follow the steps **Board → Bluetooth → Wi-Fi → Program**.
-3. **Install the Vita app**: `bash vita/build.sh`, then copy `vita/build/VitaIControl.vpk` to the Vita with VitaShell (FTP: SELECT button) and install it (✕ on the file).
-4. **Connect**: put the Vita on the board's Wi-Fi (or the same network as the board), start **VitaIControl** on the Vita, then plug the board in by USB (ESP32-S3) or pair it over Bluetooth.
+1. **Build the installer** (see [Building it yourself](#building-it-yourself)): `bash installer/make_release.sh`, then open `installer/dist/VitaIControl.app`. It contains the board firmware and the Vita app.
+2. **Follow its steps**: **Board → Bluetooth → Wi-Fi → Program** (plug the board into the Mac), then **PS Vita** (open VitaShell and press SELECT: the installer finds the Vita, installs the app and sets it up for your board), then **Play** (what is left to do, step by step).
 
 ## Wi-Fi: two modes
 
@@ -87,7 +85,8 @@ Without settings from the installer, the board creates the access point `VitaICo
 | **Bluetooth** | on or off; controller type (ESP32-S3); name (empty = a real controller's one); forget the pairings |
 | **Wi-Fi** | join a network (list of networks, password taken from the Mac's keychain) or access point (name, password, channel) |
 | **Program** | firmware + settings, or **settings only** (keeps the firmware and the pairings); board log; look for the board on the Wi-Fi |
-| **PS Vita** | sets AirVita (`pad=wifi`, `pad_ip=`) through VitaShell's FTP server, if you use AirVita instead of the VitaIControl app |
+| **PS Vita** | finds the Vita (VitaShell's FTP server, SELECT button), **installs the VitaIControl app** (VitaShell's install command) and writes its settings (board address, language, the Vita's identity taken from AirVita); can also set AirVita to the Wi-Fi controller |
+| **Play** | the last steps: the Vita's Wi-Fi (with the access point password), plugging in or pairing the board, starting the app |
 
 Pairings (Vita and Bluetooth devices) **survive reprogramming**: the installer does not write to the NVS area (0x9000–0xE000), unless "forget the pairings" is ticked.
 
@@ -162,7 +161,7 @@ cd vita && bash build.sh                  # -> vita/build/VitaIControl.vpk
 | Classic ESP32 firmware | **ESP-IDF 6.1.1** (`$IDF_PATH`, otherwise downloaded into `installer/.tools`, ~2 GB) and **Python 3.10+** (`brew install python@3.12`). Arduino's libraries do not include the classic Bluetooth "HID device" profile. |
 | Vita app | [VitaSDK](https://vitasdk.org) with `libvita2d`, `libpng`, `zlib` (installed by `vdpm`), `cmake` |
 
-If a board firmware does not build, `make_release.sh` takes the one in `firmware/prebuilt/` (the ESP32-S3 firmware is provided there). Options: `S3=OFF`, `ESP32=OFF`, `IDF_PATH=…`, `VIC_LANG=fr|en`.
+`make_release.sh` builds everything, the Vita app included (step 3/5, with `vita/build.sh`), and puts it all in the installer. If a board firmware does not build, `make_release.sh` takes the one in `firmware/prebuilt/` (the ESP32-S3 firmware is provided there). Without VitaSDK, the installer is built without the Vita app (it can still send the settings). Options: `S3=OFF`, `ESP32=OFF`, `VITA=OFF`, `IDF_PATH=…`, `VITASDK=…`, `VIC_LANG=fr|en`.
 
 Programming a board by hand (without the installer): see [firmware/README.md](firmware/README.md).
 
