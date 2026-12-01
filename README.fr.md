@@ -161,7 +161,16 @@ cd vita && bash build.sh                  # -> vita/build/VitaIControl.vpk
 | Programme ESP32 classique | **ESP-IDF 6.1.1** (`$IDF_PATH`, sinon téléchargé dans `installer/.tools`, ~2 Go) et **Python 3.10+** (`brew install python@3.12`). Les bibliothèques d'Arduino n'incluent pas le Bluetooth classique « HID device ». |
 | Application Vita | [VitaSDK](https://vitasdk.org) avec `libvita2d`, `libpng`, `zlib` (installés par `vdpm`), `cmake` |
 
-`make_release.sh` fabrique tout, application Vita comprise (étape 3/5, avec `vita/build.sh`), et met le tout dans l'assistant. Si un programme de carte ne compile pas, `make_release.sh` prend celui de `firmware/prebuilt/` (le programme ESP32-S3 y est fourni). Sans VitaSDK, l'assistant est fabriqué sans l'application Vita (il peut quand même envoyer les réglages). Options : `S3=OFF`, `ESP32=OFF`, `VITA=OFF`, `IDF_PATH=…`, `VITASDK=…`, `VIC_LANG=fr|en`.
+`make_release.sh` fabrique tout, application Vita comprise (étape 3/5, avec `vita/build.sh`), et met le tout dans l'assistant. Si un programme de carte ne compile pas, `make_release.sh` prend celui de `firmware/prebuilt/` (le programme ESP32-S3 y est fourni). Sans VitaSDK, l'assistant est fabriqué sans l'application Vita (il peut quand même envoyer les réglages). Options : `S3=OFF`, `ESP32=OFF`, `VITA=OFF`, `IDF_PATH=…`, `VITASDK=…`, `VIC_LANG=fr|en`, `VIC_VERSION=…`, `STRICT=1` (tout depuis les sources, jamais de fichier précompilé), `DEPS_YES=1` (installe VitaSDK s'il manque).
+
+### Fichiers des versions et leur vérification
+
+Les fichiers des versions sont fabriqués par GitHub Actions depuis les sources de ce dépôt (`.github/workflows/release.yml`, `STRICT=1`) : l'assistant `VitaIControl-<version>.zip`, `VitaIControl.vpk`, les deux programmes de carte (`vitaicontrol_s3.bin`, `vitaicontrol_esp32.bin`, à écrire en `0x0` avec esptool), les programmes non allégés (`VitaIControl-debug-symbols.zip`) et `SHA256SUMS.txt`. Chaque fichier a une attestation de provenance signée :
+
+```sh
+gh attestation verify VitaIControl-1.0.zip -R hide1983/vitaIcontrol   # fabriqué depuis ce dépôt ?
+shasum -a 256 -c SHA256SUMS.txt                                       # fichier intact ?
+```
 
 Programmer une carte à la main (sans l'assistant) : voir [firmware/README.fr.md](firmware/README.fr.md).
 

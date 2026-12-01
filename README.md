@@ -161,7 +161,16 @@ cd vita && bash build.sh                  # -> vita/build/VitaIControl.vpk
 | Classic ESP32 firmware | **ESP-IDF 6.1.1** (`$IDF_PATH`, otherwise downloaded into `installer/.tools`, ~2 GB) and **Python 3.10+** (`brew install python@3.12`). Arduino's libraries do not include the classic Bluetooth "HID device" profile. |
 | Vita app | [VitaSDK](https://vitasdk.org) with `libvita2d`, `libpng`, `zlib` (installed by `vdpm`), `cmake` |
 
-`make_release.sh` builds everything, the Vita app included (step 3/5, with `vita/build.sh`), and puts it all in the installer. If a board firmware does not build, `make_release.sh` takes the one in `firmware/prebuilt/` (the ESP32-S3 firmware is provided there). Without VitaSDK, the installer is built without the Vita app (it can still send the settings). Options: `S3=OFF`, `ESP32=OFF`, `VITA=OFF`, `IDF_PATH=…`, `VITASDK=…`, `VIC_LANG=fr|en`.
+`make_release.sh` builds everything, the Vita app included (step 3/5, with `vita/build.sh`), and puts it all in the installer. If a board firmware does not build, `make_release.sh` takes the one in `firmware/prebuilt/` (the ESP32-S3 firmware is provided there). Without VitaSDK, the installer is built without the Vita app (it can still send the settings). Options: `S3=OFF`, `ESP32=OFF`, `VITA=OFF`, `IDF_PATH=…`, `VITASDK=…`, `VIC_LANG=fr|en`, `VIC_VERSION=…`, `STRICT=1` (everything from source, never a prebuilt file), `DEPS_YES=1` (installs VitaSDK when missing).
+
+### Release files and their verification
+
+Release files are built by GitHub Actions from this repository's source (`.github/workflows/release.yml`, `STRICT=1`): the installer `VitaIControl-<version>.zip`, `VitaIControl.vpk`, the two board programs (`vitaicontrol_s3.bin`, `vitaicontrol_esp32.bin`, to write at `0x0` with esptool), the unstripped programs (`VitaIControl-debug-symbols.zip`) and `SHA256SUMS.txt`. Each file has a signed build provenance attestation:
+
+```sh
+gh attestation verify VitaIControl-1.0.zip -R hide1983/vitaIcontrol   # built from this repository?
+shasum -a 256 -c SHA256SUMS.txt                                       # file unchanged?
+```
 
 Programming a board by hand (without the installer): see [firmware/README.md](firmware/README.md).
 
