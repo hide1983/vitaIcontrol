@@ -587,6 +587,25 @@ static uint32_t controls_mask(const Controls &c)
 
 static uint32_t presses_in, presses_out, mask_in_prev, mask_out_prev;
 
+/* presses not yet seen by the host. With Bluetooth on, Wi-Fi power saving
+ * delivers the Vita's packets in bunches: a press and its release can arrive
+ * together, and only the last state would reach the host. A press stays here
+ * until one report has carried it. */
+static uint32_t held_mask;
+
+static void apply_mask(Controls &c, uint32_t m)
+{
+    bool *bits[] = { &c.up, &c.down, &c.left, &c.right, &c.cross, &c.circle, &c.square, &c.triangle,
+                     &c.l1, &c.r1, &c.l2, &c.r2, &c.l3, &c.r3, &c.select, &c.start, &c.home, &c.capture };
+    for (unsigned i = 0; i < sizeof(bits) / sizeof(bits[0]); i++)
+        if (m & (1u << i)) *bits[i] = true;
+    /* opposite directions: the held one wins */
+    if ((m & 1) && !(m & 2)) c.down = false;
+    if ((m & 2) && !(m & 1)) c.up = false;
+    if ((m & 4) && !(m & 8)) c.right = false;
+    if ((m & 8) && !(m & 4)) c.left = false;
+}
+
 /* 0 = up, clockwise, 8 = released (DualShock 4) */
 static uint8_t dpad_hat(const Controls &c)
 {
@@ -851,9 +870,10 @@ static void ble_start()
                   : cfg.bt_profile == BT_PS4 ? "PS4 controller, experimental" : "Xbox Wireless Controller");
 }
 
-static void ble_send(const Controls &c, uint32_t now)
+/* true when a report was sent */
+static bool ble_send(const Controls &c, uint32_t now)
 {
-    if (!ble_started || ble_clients <= 0) return;
+    if (!ble_started || ble_clients <= 0) return false;
     if (cfg.bt_profile == BT_PS4 || cfg.bt_profile == BT_PS5) {
         /* DS4 / DualSense input report 0x01 (63 bytes: needs a large ATT MTU,
          * as Apple hosts use) */
@@ -870,24 +890,27 @@ static void ble_send(const Controls &c, uint32_t now)
             key[6] &= 0x03;
             key[9] = key[10] = 0;          /* without the counter and the timestamp */
         }
-        if (!memcmp(key, ps4_last, sizeof(key)) && now - xbox_last_ms < 100) return;
-        if (now - xbox_last_ms < 7) return;
+        if (!memcmp(key, ps4_last, sizeof(key)) && now - xbox_last_ms < 100) return false;
+        if (now - xbox_last_ms < 7) return false;
         memcpy(ps4_last, key, sizeof(key));
         xbox_last_ms = now;
         counter++;
         xbox_input.setValue(r, sizeof(r));
-        if (xbox_input.notify()) ble_reports_sent++;
-        return;
+        if (!xbox_input.notify()) return false;
+        ble_reports_sent++;
+        return true;
     }
     uint8_t r[XBOX_REPORT_LEN];
     build_xbox_report(r, c);
     /* on change, and every 100 ms */
-    if (!memcmp(r, xbox_last, sizeof(r)) && now - xbox_last_ms < 100) return;
-    if (now - xbox_last_ms < 7) return;    /* about one per connection event */
+    if (!memcmp(r, xbox_last, sizeof(r)) && now - xbox_last_ms < 100) return false;
+    if (now - xbox_last_ms < 7) return false;    /* about one per connection event */
     memcpy(xbox_last, r, sizeof(r));
     xbox_last_ms = now;
     xbox_input.setValue(r, sizeof(r));
-    if (xbox_input.notify()) ble_reports_sent++;
+    if (!xbox_input.notify()) return false;
+    ble_reports_sent++;
+    return true;
 }
 
 /* ------------------------------------------------------------------ */
@@ -962,6 +985,7 @@ static void handle_data()
             read_controls(c, !(p.flags & 1));
             uint32_t m = controls_mask(c);
             presses_in += __builtin_popcount(m & ~mask_in_prev);
+            held_mask |= m & ~mask_in_prev;
             mask_in_prev = m;
         }
         last_seq = p.seq;
@@ -1095,6 +1119,9 @@ void loop()
     bool alive = have_state && (int32_t) (now - last_packet_ms) < PAD_FAILSAFE_MS && (state.flags & 1);
     Controls controls;
     read_controls(controls, !alive);
+    if (alive) apply_mask(controls, held_mask);
+    else held_mask = 0;
+    bool delivered = false;   /* a report carrying these controls reached a host */
 
     /* a USB host has configured the wired controller (HID.ready() is not
      * that: it is false while each report is being sent) */
@@ -1109,6 +1136,7 @@ void loop()
         build_ds4_report(report, controls);
         if (HID.SendReport(0x01, report, sizeof(report), 4)) {
             reports_sent++;
+            if (usb_host) delivered = true;
             uint32_t m = controls_mask(controls);
             presses_out += __builtin_popcount(m & ~mask_out_prev);
             mask_out_prev = m;
@@ -1129,12 +1157,13 @@ void loop()
             Controls released;
             read_controls(released, true);
             ble_send(released, now);
-        } else {
-            ble_send(controls, now);
+        } else if (ble_send(controls, now)) {
+            delivered = true;
         }
     }
 
     bool host = usb_host || ble_clients > 0;
+    if (delivered || !host) held_mask = 0;
 
     /* tell the Vita how things are, once a second ("usb" = a host sees the controller) */
     if (have_state && now - last_status_ms >= 1000 && net) {

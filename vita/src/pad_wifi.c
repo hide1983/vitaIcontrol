@@ -135,7 +135,7 @@ int pad_wifi_init(const char *token_hex, const char *pad_ip)
     return 0;
 }
 
-static void send_state(const pad_packet_t *st);
+static void send_state(const pad_packet_t *st, int copies);
 
 void pad_wifi_fini(void)
 {
@@ -151,8 +151,7 @@ void pad_wifi_fini(void)
         p.lx = p.ly = p.rx = p.ry = 128;
         p.touch = cur.touch & 0xC0;
         if (found) {
-            send_state(&p);
-            send_state(&p);
+            send_state(&p, 2);
         }
         close(sock);
         sock = -1;
@@ -230,7 +229,7 @@ static void poll_incoming(void)
     }
 }
 
-static void send_state(const pad_packet_t *st)
+static void send_state(const pad_packet_t *st, int copies)
 {
     /* count the presses (same controls as the board counts) */
     uint32_t m = 0;
@@ -246,10 +245,14 @@ static void send_state(const pad_packet_t *st)
     pad_packet_t p = *st;
     p.seq = ++seq;
     memcpy(p.token, token, sizeof(token));
-    if (sendto(sock, &p, sizeof(p), 0, (struct sockaddr *) &pad_addr, sizeof(pad_addr)) == (int) sizeof(p)) {
-        packets_sent++;
-    } else if (send_errors++ < 5) {
-        LOG("pad: sendto failed (errno %d)", errno);
+    /* a change is sent twice (same sequence number: the board keeps the
+     * first that arrives), so one lost packet does not lose a press */
+    for (int i = 0; i < copies; i++) {
+        if (sendto(sock, &p, sizeof(p), 0, (struct sockaddr *) &pad_addr, sizeof(pad_addr)) == (int) sizeof(p)) {
+            packets_sent++;
+        } else if (send_errors++ < 5) {
+            LOG("pad: sendto failed (errno %d)", errno);
+        }
     }
 }
 
@@ -272,7 +275,7 @@ static void network_tick(uint64_t *last_send_us)
     cur_changed = 0;
     pthread_mutex_unlock(&state_lock);
     if (changed || now - *last_send_us >= RESEND_US) {
-        send_state(&st);
+        send_state(&st, changed ? 2 : 1);
         *last_send_us = now;
     }
 }
