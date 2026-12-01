@@ -1,0 +1,108 @@
+# Builds every VitaIControl file from this repository's source on GitHub's
+# machines, publishes SHA-256 checksums and build provenance attestations, so
+# that anyone can check that a downloaded file comes from this exact source:
+#   gh attestation verify <file> -R hide1983/vitaIcontrol
+#
+# Runs by hand (Actions tab > Release build > Run workflow: files in the run's
+# artifacts), or when a release is published on GitHub (Releases > Draft a new
+# release, new tag v1.0...): the files are then attached to that release.
+name: Release build
+
+on:
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: write        # attach the files to the release
+  id-token: write        # sign the attestations (Sigstore)
+  attestations: write    # store the attestations
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version
+        id: version
+        run: |
+          # tag v1.2 -> 1.2; a run by hand: 1.0-<commit>
+          if [ "${{ github.event_name }}" = release ]; then
+            v="${{ github.event.release.tag_name }}"
+            v="${v#v}"
+          else
+            v="1.0-${GITHUB_SHA::7}"
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      - name: Build everything (make_release.sh)
+        env:
+          VITASDK: /usr/local/vitasdk
+          DEPS_YES: '1'           # install VitaSDK and its packages without asking
+          STRICT: '1'             # everything from source: no prebuilt file
+          VIC_LANG: en
+          VIC_VERSION: ${{ steps.version.outputs.version }}
+        run: bash installer/make_release.sh
+
+      - name: Collect the files and their checksums
+        run: |
+          mkdir -p release
+          cp installer/dist/VitaIControl-*.zip release/
+          cp vita/build/VitaIControl.vpk release/
+          # the board programs alone (also inside the app), for esptool:
+          #   esptool --chip esp32s3 write_flash 0x0 vitaicontrol_s3.bin
+          #   esptool --chip esp32 write_flash 0x0 vitaicontrol_esp32.bin
+          cp installer/dist/VitaIControl.app/Contents/Resources/firmware/vitaicontrol_s3.bin release/
+          cp installer/dist/VitaIControl.app/Contents/Resources/firmware/vitaicontrol_esp32.bin release/
+          # unstripped programs of this exact build: needed to read a crash
+          # dump of the board (esp-coredump) or of the Vita (vita-parse-core)
+          (cd installer/dist/debug && zip -q -X ../../../release/VitaIControl-debug-symbols.zip *.elf)
+          cd release
+          shasum -a 256 * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            release/*.zip
+            release/*.vpk
+            release/*.bin
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vitaicontrol-${{ steps.version.outputs.version }}
+          path: release/
+
+      - name: Attach the files to the release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          # a release deleted then published again with the same tag: an older
+          # run must not attach files built from another commit
+          tag_sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha 2>/dev/null || true)"
+          if [ "$tag_sha" != "$GITHUB_SHA" ]; then
+            echo "::warning::Tag $TAG now points to ${tag_sha:-nothing}, this run built $GITHUB_SHA: files not attached."
+            exit 0
+          fi
+          if ! gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::warning::Release $TAG no longer exists: files not attached."
+            exit 0
+          fi
+          # replace the files of the release by this run's ones
+          for old in $(gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name'); do
+            [ -f "release/$old" ] || gh release delete-asset "$TAG" "$old" -y -R "$GITHUB_REPOSITORY"
+          done
+          gh release upload "$TAG" release/* --clobber -R "$GITHUB_REPOSITORY"
+          # notes: the "Verify the files" block of this run, replacing an older one
+          gh release view "$TAG" --json body -q .body -R "$GITHUB_REPOSITORY" > body.md
+          awk '/^---$/ && !skip { hold = $0; next } hold != "" { if ($0 ~ /^\*\*Verify the files\*\*/) { skip = 1; fences = 0; hold = ""; next } print hold; hold = "" } skip { if ($0 ~ /^```/ && ++fences == 2) skip = 0; next } { print } END { if (hold != "") print hold }' body.md > notes.md
+          # trailing blank lines out (perl: macOS sed -i wants a suffix argument)
+          perl -0pi -e 's/\s+\z/\n/' notes.md
+          printf '\n---\n**Verify the files**: built by GitHub Actions from commit `%s` ([run](%s/%s/actions/runs/%s)).\n\n```sh\ngh attestation verify <file> -R %s\nshasum -a 256 -c SHA256SUMS.txt\n```\n' \
+            "$GITHUB_SHA" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$GITHUB_REPOSITORY" >> notes.md
+          gh release edit "$TAG" --notes-file notes.md -R "$GITHUB_REPOSITORY"

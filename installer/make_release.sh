@@ -23,6 +23,11 @@
 #   VITASDK=...     VitaSDK                                        [/usr/local/vitasdk]
 #   IDF_PATH=...    ESP-IDF déjà installé (6.1 conseillé)
 #   VIC_LANG=fr|en  langue des messages                            [macOS]
+#   VIC_VERSION=... numéro de version de l'application             [1.0]
+#   DEPS_YES=1      installer VitaSDK tout seul s'il manque (CI)   [0]
+#   STRICT=1        tout compiler depuis les sources : jamais de
+#                   programme précompilé, erreur si une partie
+#                   manque (CI : les fichiers publiés et attestés)  [0]
 set -euo pipefail
 
 if [ -z "${VIC_LANG:-}" ]; then
@@ -38,13 +43,14 @@ TOOLS="$HERE/.tools"
 OUT="$HERE/dist"
 APP="$OUT/VitaIControl.app"
 WORK="$OUT/work"
-VERSION="1.0"
+VERSION="${VIC_VERSION:-1.0}"
 IDF_VERSION="v6.1.1"
 ARDUINO_URL="https://espressif.github.io/arduino-esp32/package_esp32_index.json"
 
 step() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
 warn() { printf '\033[33m%s\033[0m\n' "$*"; }
 fail() { printf '\n\033[31m%s%s\033[0m\n' "$(t 'Erreur : ' 'Error: ')" "$*"; exit 1; }
+strict() { [ "${STRICT:-0}" = 1 ]; }
 
 /usr/bin/xcrun --find swiftc >/dev/null 2>&1 || {
     xcode-select --install >/dev/null 2>&1 || true
@@ -110,6 +116,7 @@ build_s3() {
 if [ "${S3:-ON}" = ON ]; then
     build_s3 || { S3_BIN=""; warn "$(t "(programme ESP32-S3 non compilé)" "(ESP32-S3 firmware not built)")"; }
 fi
+strict && [ -z "$S3_BIN" ] && fail "$(t "programme ESP32-S3 non compilé (STRICT=1)" "ESP32-S3 firmware not built (STRICT=1)")"
 if [ -z "$S3_BIN" ] && [ -f "$FW/prebuilt/vitaicontrol_s3.bin" ]; then
     S3_BIN="$FW/prebuilt/vitaicontrol_s3.bin"
     t "-> programme précompilé : $S3_BIN" "-> prebuilt firmware: $S3_BIN"; echo
@@ -156,6 +163,7 @@ if [ "${ESP32:-ON}" = ON ]; then
         warn "$(t "(programme ESP32 classique non compilé)" "(classic ESP32 firmware not built)")"
     fi
 fi
+strict && [ -z "$ESP32_BIN" ] && fail "$(t "programme ESP32 classique non compilé (STRICT=1)" "classic ESP32 firmware not built (STRICT=1)")"
 if [ -z "$ESP32_BIN" ] && [ -f "$FW/prebuilt/vitaicontrol_esp32.bin" ]; then
     ESP32_BIN="$FW/prebuilt/vitaicontrol_esp32.bin"
     t "-> programme précompilé : $ESP32_BIN" "-> prebuilt firmware: $ESP32_BIN"; echo
@@ -164,7 +172,19 @@ fi
 # ----------------------------------------------------------- 3/5 Vita app
 step "3/5 $(t "Application PS Vita (VitaSDK)" "PS Vita app (VitaSDK)")"
 VITA_VPK=""
+# VitaSDK missing: installed with vdpm only when asked (DEPS_YES=1, for the CI)
+install_vitasdk() {
+    local sdk="${VITASDK:-/usr/local/vitasdk}"
+    [ -x "$sdk/bin/arm-vita-eabi-gcc" ] && return 0
+    [ "${DEPS_YES:-0}" = 1 ] || return 0
+    t "Installation de VitaSDK dans $sdk (vdpm)..." "Installing VitaSDK in $sdk (vdpm)..."; echo
+    rm -rf "$TOOLS/vdpm"
+    git clone --depth 1 https://github.com/vitasdk/vdpm "$TOOLS/vdpm" || return 1
+    (cd "$TOOLS/vdpm" && ./bootstrap-vitasdk.sh --install-dir "$sdk") || return 1
+    [ -x "$sdk/bin/arm-vita-eabi-gcc" ]
+}
 if [ "${VITA:-ON}" = ON ]; then
+    install_vitasdk || warn "$(t "(installation de VitaSDK impossible)" "(VitaSDK could not be installed)")"
     # in a subshell: build.sh changes PATH
     if ( bash "$ROOT/vita/build.sh" ) && [ -f "$ROOT/vita/build/VitaIControl.vpk" ]; then
         VITA_VPK="$ROOT/vita/build/VitaIControl.vpk"
@@ -172,6 +192,7 @@ if [ "${VITA:-ON}" = ON ]; then
         warn "$(t "(application Vita non compilée : VitaSDK manquant ? L'assistant pourra quand même envoyer les réglages à la Vita)" "(Vita app not built: VitaSDK missing? The installer can still send the settings to the Vita)")"
     fi
 fi
+strict && [ -z "$VITA_VPK" ] && fail "$(t "application Vita non compilée (STRICT=1)" "Vita app not built (STRICT=1)")"
 if [ -z "$VITA_VPK" ] && [ -f "$ROOT/vita/prebuilt/VitaIControl.vpk" ]; then
     VITA_VPK="$ROOT/vita/prebuilt/VitaIControl.vpk"
     t "-> application précompilée : $VITA_VPK" "-> prebuilt app: $VITA_VPK"; echo
@@ -263,6 +284,14 @@ codesign --force --deep -s - "$APP"
 ZIP="$OUT/VitaIControl-$VERSION.zip"
 rm -f "$ZIP"
 ditto -c -k --keepParent "$APP" "$ZIP"
+
+# unstripped programs of this build, to read a crash dump of the board
+# (esp-coredump / addr2line) or of the Vita (vita-parse-core)
+rm -rf "$OUT/debug"
+mkdir -p "$OUT/debug"
+[ -f "$WORK/s3/vitaicontrol_s3.ino.elf" ] && cp "$WORK/s3/vitaicontrol_s3.ino.elf" "$OUT/debug/vitaicontrol_s3.elf"
+[ -f "$WORK/esp32/vitaicontrol_esp32.elf" ] && cp "$WORK/esp32/vitaicontrol_esp32.elf" "$OUT/debug/"
+[ -n "$VITA_VPK" ] && [ -f "$ROOT/vita/build/vitaicontrol" ] && cp "$ROOT/vita/build/vitaicontrol" "$OUT/debug/vitaicontrol_vita.elf"
 rm -rf "$WORK"
 
 step "$(t "Terminé" "Done")"

@@ -17,17 +17,29 @@ export PATH="$VITASDK/bin:$PATH"
 }
 command -v cmake >/dev/null || { echo "cmake manque : brew install cmake"; exit 1; }
 
+missing=""
 for pkg in libvita2d libpng zlib; do
     case "$pkg" in
         libvita2d) lib=libvita2d.a ;;
         libpng) lib=libpng.a ;;
         zlib) lib=libz.a ;;
     esac
-    if [ ! -f "$VITASDK/arm-vita-eabi/lib/$lib" ]; then
-        echo "Installation de $pkg (vdpm)..."
-        vdpm "$pkg"
-    fi
+    [ -f "$VITASDK/arm-vita-eabi/lib/$lib" ] || missing="$missing $pkg"
 done
+if [ -n "$missing" ]; then
+    echo "Installation de$missing (vdpm)..."
+    if [ -x "$VITASDK/libexec/vdpm/pacman" ]; then
+        # VitaSDK récent : vdpm est un client pacman
+        # shellcheck disable=SC2086
+        vdpm pacman -- --sync --needed --noconfirm $missing
+    else
+        # VitaSDK ancien : vdpm par archives (libvita2d s'y appelle vita2d)
+        for pkg in $missing; do
+            [ "$pkg" = libvita2d ] && pkg=vita2d
+            vdpm "$pkg" </dev/null
+        done
+    fi
+fi
 
 cmake -S "$HERE" -B "$HERE/build" -DCMAKE_MAKE_PROGRAM=/usr/bin/make
 cmake --build "$HERE/build"
