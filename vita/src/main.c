@@ -278,6 +278,10 @@ int main(void)
 
     int pad_started = 0, was_connected = 0;
     int exit_hold = 0;
+    /* press counters: baselines, reset by touching the status card */
+    int have_base = 0, prev_card_touch = 0;
+    unsigned int base_vita = 0;
+    int base_in = 0, base_out = 0;
     int prev_touch[B_COUNT] = { 0 };
     char status[160], ip[32], ssid[40];
 
@@ -337,6 +341,15 @@ int main(void)
         pad_wifi_info_t info;
         memset(&info, 0, sizeof(info));
         if (pad_started) pad_wifi_get_info(&info);
+        static const rect_t status_card = { 28, 104, 440, 330 };
+        int card_touch = touched(&front, &status_card);
+        if (info.found && info.presses_board_in >= 0 && (!have_base || (card_touch && !prev_card_touch))) {
+            base_vita = info.presses_vita;
+            base_in = info.presses_board_in;
+            base_out = info.presses_board_out;
+            have_base = 1;
+        }
+        prev_card_touch = card_touch;
         unsigned int orb;
         int pulse = 0;
         if (!connected) {
@@ -374,6 +387,15 @@ int main(void)
                 ui_text_fit(font, 52, y, 400, 0.7f, UI_MUTED, line);
                 y += 30;
             }
+            if (info.found && !info.stale && have_base && info.presses_board_in >= 0) {
+                /* where presses get lost or doubled: Vita -> board -> host */
+                int pv = (int) (info.presses_vita - base_vita);
+                int pi = info.presses_board_in - base_in, po = info.presses_board_out - base_out;
+                snprintf(line, sizeof(line), TR("Appuis : Vita %d · carte reçus %d · envoyés %d", "Presses: Vita %d · board got %d · sent %d"), pv, pi, po);
+                vita2d_draw_fill_circle(58, y - 6, 6, (pv == pi && pi == po) ? UI_OK : UI_WARN);
+                ui_text_fit(font, 72, y, 380, 0.7f, UI_MUTED, line);
+                y += 28;
+            }
             if (info.found && !info.stale && info.gap_ms >= 0) {
                 /* Wi-Fi delays: a button released late becomes a long press, that games repeat */
                 unsigned int c = info.gap_ms < 60 ? UI_OK : info.gap_ms < 150 ? UI_WARN : UI_BAD;
@@ -386,7 +408,7 @@ int main(void)
                     ui_text_wrap(font, 52, y, 396, 22, 0.6f, UI_WARN,
                                  TR("Trop de retard : les touches peuvent se répéter. Désactive « Utiliser le Wi-Fi en mode d'économie d'énergie » (Paramètres > Économie d'énergie), rapproche la Vita de la box, ou passe la carte en point d'accès.",
                                     "Too much delay: buttons may repeat. Turn off \"Use Wi-Fi in Power Save Mode\" (Settings > Power Save Settings), move the Vita closer to the router, or switch the board to access point mode."),
-                                 0, 4);
+                                 0, 3);
                 }
             }
             if (!info.found) {

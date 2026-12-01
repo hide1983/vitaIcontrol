@@ -182,7 +182,7 @@ Programmer une carte à la main (sans l'assistant) : voir [firmware/README.fr.md
 | recherche | Vita → diffusion UDP 47821 | `AVPAD? 1\n` |
 | réponse | carte → Vita | `AVPAD! 1 <port> <nom>\n` |
 | touches | Vita → carte UDP 47820 | paquet de 36 octets `AVP1` (n° de séquence, identité de la Vita, touches SceCtrl, sticks, zones tactiles, drapeaux), 100 par seconde et à chaque changement |
-| état | carte → Vita, 1 par seconde | `AVPAD+ 1 usb=<0/1> paired=<0/1> gap=<ms>\n` (usb = un appareil voit la manette ; gap = plus longue attente entre deux paquets sur les 5–10 dernières secondes) ou `AVPAD- 1 other-vita\n` |
+| état | carte → Vita, 1 par seconde | `AVPAD+ 1 usb=<0/1> paired=<0/1> gap=<ms> in=<n> out=<n>\n` (usb = un appareil voit la manette ; gap = plus longue attente entre deux paquets sur les 5–10 dernières secondes ; in / out = appuis reçus de la Vita / envoyés à l'appareil, affichés par l'application Vita — toucher la carte d'état pour remettre à zéro) ou `AVPAD- 1 other-vita\n` |
 
 La carte retient la première Vita (son identité, en mémoire flash) et relâche toutes les touches après 900 ms sans paquet.
 

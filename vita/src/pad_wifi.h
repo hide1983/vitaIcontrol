@@ -39,6 +39,9 @@ typedef struct {
     char ip[32];
     unsigned int packets_sent;
     int gap_ms;             /* longest wait between two packets at the board (5-10 s), -1 = unknown */
+    unsigned int presses_vita;  /* presses sent by this Vita */
+    int presses_board_in;       /* presses received by the board, -1 = unknown (old firmware) */
+    int presses_board_out;      /* presses the board sent to the Mac / iPad / iPhone */
 } pad_wifi_info_t;
 void pad_wifi_get_info(pad_wifi_info_t *info);
 

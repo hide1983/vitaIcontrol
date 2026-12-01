@@ -182,7 +182,7 @@ Programming a board by hand (without the installer): see [firmware/README.md](fi
 | discovery | Vita → UDP broadcast 47821 | `AVPAD? 1\n` |
 | answer | board → Vita | `AVPAD! 1 <port> <name>\n` |
 | buttons | Vita → board UDP 47820 | 36-byte `AVP1` packet (sequence number, Vita identity, SceCtrl buttons, sticks, touch zones, flags), 100 per second and on every change |
-| status | board → Vita, once a second | `AVPAD+ 1 usb=<0/1> paired=<0/1> gap=<ms>\n` (usb = a device sees the controller; gap = longest wait between two packets over the last 5–10 s) or `AVPAD- 1 other-vita\n` |
+| status | board → Vita, once a second | `AVPAD+ 1 usb=<0/1> paired=<0/1> gap=<ms> in=<n> out=<n>\n` (usb = a device sees the controller; gap = longest wait between two packets over the last 5–10 s; in / out = presses received from the Vita / sent to the host, shown by the Vita app — touch the status card to reset) or `AVPAD- 1 other-vita\n` |
 
 The board remembers the first Vita (its identity, in flash) and releases every button after 900 ms without a packet.
 

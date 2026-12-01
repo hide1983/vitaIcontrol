@@ -265,6 +265,20 @@ static struct sockaddr_in vita_addr;
 static uint32_t packets_ok, packets_rejected, gaps, max_gap_ms, last_rejected_status_ms;
 static uint32_t window_gap, prev_window_gap, window_start_ms;   /* longest wait, per 5 s window */
 
+/* one bit per control, to count presses (diagnosis shown by the Vita app) */
+static uint32_t controls_mask(const controls_t *c)
+{
+    const bool bits[] = { c->up, c->down, c->left, c->right, c->cross, c->circle, c->square, c->triangle,
+                          c->l1, c->r1, c->l2, c->r2, c->l3, c->r3, c->select, c->start, c->home, c->capture };
+    uint32_t m = 0;
+    for (unsigned i = 0; i < sizeof(bits) / sizeof(bits[0]); i++)
+        if (bits[i]) m |= 1u << i;
+    return m;
+}
+
+static uint32_t presses_in, presses_out, mask_in_prev, mask_out_prev;
+static void read_controls(controls_t *c, bool neutral);
+
 static int open_udp(uint16_t port)
 {
     int s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
@@ -343,6 +357,13 @@ static void handle_data(void)
         }
         state = p;
         have_state = true;
+        {
+            controls_t c;
+            read_controls(&c, !(p.flags & 1));
+            uint32_t m = controls_mask(&c);
+            presses_in += __builtin_popcount(m & ~mask_in_prev);
+            mask_in_prev = m;
+        }
         last_seq = p.seq;
         last_packet_ms = now;
         vita_addr = from;
@@ -459,7 +480,12 @@ void app_main(void)
             last_report_ms = now;
             controls_t c;
             read_controls(&c, !alive);
-            if (cfg.bt_enabled) ds4_bt_send(&c);
+            if (cfg.bt_enabled && host) {
+                ds4_bt_send(&c);
+                uint32_t m = controls_mask(&c);
+                presses_out += __builtin_popcount(m & ~mask_out_prev);
+                mask_out_prev = m;
+            }
         }
         if (cfg.bt_enabled && now - last_poll_ms >= 15000) {
             last_poll_ms = now;
@@ -474,9 +500,10 @@ void app_main(void)
                 window_gap = 0;
                 window_start_ms = now;
             }
-            char text[80];
-            snprintf(text, sizeof(text), "AVPAD+ 1 usb=%d paired=%d gap=%" PRIu32 "\n", host ? 1 : 0, paired ? 1 : 0,
-                     window_gap > prev_window_gap ? window_gap : prev_window_gap);
+            char text[112];
+            snprintf(text, sizeof(text), "AVPAD+ 1 usb=%d paired=%d gap=%" PRIu32 " in=%" PRIu32 " out=%" PRIu32 "\n",
+                     host ? 1 : 0, paired ? 1 : 0, window_gap > prev_window_gap ? window_gap : prev_window_gap,
+                     presses_in, presses_out);
             send_text(&vita_addr, text);
         }
 

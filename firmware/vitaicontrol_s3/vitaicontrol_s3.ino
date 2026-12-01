@@ -31,7 +31,8 @@
  *   discovery, Vita -> broadcast:47821  "AVPAD? 1\n"
  *             board -> Vita             "AVPAD! 1 <data port> <name>\n"
  *   input,     Vita -> board:47820      pad_packet_t below
- *   status,    board -> Vita (1 per s)  "AVPAD+ 1 usb=<0|1> paired=<0|1> gap=<ms>\n"
+ *   status,    board -> Vita (1 per s)  "AVPAD+ 1 usb=<0|1> paired=<0|1> gap=<ms> in=<n> out=<n>\n"
+ *              (in / out: presses received from the Vita / sent to the host)
  *              (gap: longest wait between two packets of the Vita over the
  *              last 5 to 10 s; the VitaIControl app shows it)
  *                                    or "AVPAD- 1 other-vita\n"
@@ -572,6 +573,20 @@ static void read_controls(Controls &c, bool neutral)
     c.home = t & TOUCH_HOME; c.capture = t & TOUCH_CAPTURE;
 }
 
+
+/* one bit per control, to count presses (diagnosis shown by the Vita app) */
+static uint32_t controls_mask(const Controls &c)
+{
+    const bool bits[] = { c.up, c.down, c.left, c.right, c.cross, c.circle, c.square, c.triangle,
+                          c.l1, c.r1, c.l2, c.r2, c.l3, c.r3, c.select, c.start, c.home, c.capture };
+    uint32_t m = 0;
+    for (unsigned i = 0; i < sizeof(bits) / sizeof(bits[0]); i++)
+        if (bits[i]) m |= 1u << i;
+    return m;
+}
+
+static uint32_t presses_in, presses_out, mask_in_prev, mask_out_prev;
+
 /* 0 = up, clockwise, 8 = released (DualShock 4) */
 static uint8_t dpad_hat(const Controls &c)
 {
@@ -924,6 +939,13 @@ static void handle_data()
         }
         state = p;
         have_state = true;
+        {
+            Controls c;
+            read_controls(c, !(p.flags & 1));
+            uint32_t m = controls_mask(c);
+            presses_in += __builtin_popcount(m & ~mask_in_prev);
+            mask_in_prev = m;
+        }
         last_seq = p.seq;
         last_packet_ms = now;
         vita_ip = data_udp.remoteIP();
@@ -1064,6 +1086,9 @@ void loop()
         build_ds4_report(report, controls);
         if (HID.SendReport(0x01, report, sizeof(report), 4)) {
             reports_sent++;
+            uint32_t m = controls_mask(controls);
+            presses_out += __builtin_popcount(m & ~mask_out_prev);
+            mask_out_prev = m;
             report_counter = (report_counter + 1) & 0x3F;
         }
     }
@@ -1096,9 +1121,10 @@ void loop()
             window_gap = 0;
             window_start_ms = now;
         }
-        char text[80];
-        snprintf(text, sizeof(text), "AVPAD+ 1 usb=%d paired=%d gap=%u\n", host ? 1 : 0, paired ? 1 : 0,
-                 (unsigned) (window_gap > prev_window_gap ? window_gap : prev_window_gap));
+        char text[112];
+        snprintf(text, sizeof(text), "AVPAD+ 1 usb=%d paired=%d gap=%u in=%u out=%u\n", host ? 1 : 0, paired ? 1 : 0,
+                 (unsigned) (window_gap > prev_window_gap ? window_gap : prev_window_gap),
+                 (unsigned) presses_in, (unsigned) presses_out);
         send_text(vita_ip, vita_port, text);
     }
 

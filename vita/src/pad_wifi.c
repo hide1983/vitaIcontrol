@@ -64,7 +64,10 @@ static uint64_t last_discovery_us, last_status_us;
 
 static void *sender_main(void *arg);
 static int usb_ok, rejected;
-static int board_gap_ms = -1;   /* longest wait between two packets seen by the board, -1 = unknown */
+static int board_gap_ms = -1;
+static int board_in = -1, board_out = -1;   /* presses received by the board / sent to the host */
+static unsigned int presses_sent;            /* presses in the packets sent by this Vita */
+static uint32_t mask_prev;   /* longest wait between two packets seen by the board, -1 = unknown */
 static unsigned int packets_sent, send_errors;
 
 static uint64_t now_us(void) { return sceKernelGetProcessTimeWide(); }
@@ -202,6 +205,9 @@ static void handle_message(char *buf, const struct sockaddr_in *from)
         usb_ok = usb;
         const char *g = strstr(buf, "gap=");
         board_gap_ms = g ? atoi(g + 4) : -1;
+        const char *bi = strstr(buf, " in="), *bo = strstr(buf, " out=");
+        board_in = bi ? atoi(bi + 4) : -1;
+        board_out = bo ? atoi(bo + 5) : -1;
         rejected = 0;
         last_status_us = now_us();
     } else if (!strncmp(buf, "AVPAD- 1", 8)) {
@@ -226,6 +232,17 @@ static void poll_incoming(void)
 
 static void send_state(const pad_packet_t *st)
 {
+    /* count the presses (same controls as the board counts) */
+    uint32_t m = 0;
+    if (st->flags & 1) {
+        m = st->buttons & 0xF0FF;                       /* d-pad, face, SELECT, START, L3/R3 */
+        if (st->buttons & 0x0500) m |= 1u << 16;        /* L / L1 */
+        if (st->buttons & 0x0A00) m |= 1u << 17;        /* R / R1 */
+        m |= (uint32_t) (st->touch & 0x3F) << 18;       /* rear zones, PS, touchpad */
+    }
+    presses_sent += __builtin_popcount(m & ~mask_prev);
+    mask_prev = m;
+
     pad_packet_t p = *st;
     p.seq = ++seq;
     memcpy(p.token, token, sizeof(token));
@@ -340,4 +357,7 @@ void pad_wifi_get_info(pad_wifi_info_t *info)
     info->host = info->found && !info->stale && !rejected && usb_ok;
     info->packets_sent = packets_sent;
     info->gap_ms = board_gap_ms;
+    info->presses_vita = presses_sent;
+    info->presses_board_in = board_in;
+    info->presses_board_out = board_out;
 }
