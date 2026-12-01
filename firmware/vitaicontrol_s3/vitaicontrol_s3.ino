@@ -54,6 +54,7 @@
 #include <BLE.h>
 
 #include "config.h"
+#include "vic_controls.h"   /* struct Controls */
 
 #if ARDUINO_USB_MODE
 #error "Outils > USB Mode : choisir « USB-OTG (TinyUSB) »"
@@ -332,15 +333,6 @@ enum {
 enum {
     TOUCH_ZL = 1 << 0, TOUCH_L3 = 1 << 1, TOUCH_HOME = 1 << 2, TOUCH_CAPTURE = 1 << 3,
     TOUCH_R3 = 1 << 4, TOUCH_ZR = 1 << 5, TOUCH_SWAP_LEFT = 1 << 6, TOUCH_SWAP_RIGHT = 1 << 7,
-};
-
-/* the Vita's controls, once, for both outputs */
-struct Controls {
-    uint8_t lx, ly, rx, ry;
-    bool up, down, left, right;
-    bool cross, circle, square, triangle;
-    bool l1, r1, l2, r2, l3, r3;
-    bool select, start, home, capture;
 };
 
 /* ------------------------------------------------------------------ */

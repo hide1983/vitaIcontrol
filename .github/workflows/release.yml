@@ -28,10 +28,10 @@ jobs:
       - name: Version
         id: version
         run: |
-          # tag v1.2 -> 1.2; a run by hand: 1.0-<commit>
+          # tag v1.2 (or V1.2) -> 1.2; a run by hand: 1.0-<commit>
           if [ "${{ github.event_name }}" = release ]; then
             v="${{ github.event.release.tag_name }}"
-            v="${v#v}"
+            v="${v#[vV]}"
           else
             v="1.0-${GITHUB_SHA::7}"
           fi
