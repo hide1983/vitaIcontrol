@@ -756,6 +756,18 @@ static uint16_t ds5_feature_report(uint8_t id, uint8_t *out)
 /* wireless: Xbox Wireless Controller over Bluetooth LE                */
 /* ------------------------------------------------------------------ */
 
+/* HID over GATT: the reports must need an encrypted link. The core's
+ * BLEHIDDevice leaves them open; hosts then never start pairing on their
+ * own: macOS never finishes connecting, Android connects but ignores the
+ * reports. A read of a protected report makes the host pair (bond), as with
+ * a real controller. */
+static void hid_require_encryption(BLECharacteristic chr, BLEPermission perms)
+{
+    chr.setPermissions(perms);
+    BLEDescriptor ref = chr.getDescriptor(BLEUUID::from16(0x2908));   /* Report Reference */
+    if (ref) ref.setPermissions(BLEPermission::ReadEncrypted);
+}
+
 static void ble_start()
 {
     BTStatus st = BLE.begin(cfg.bt_name);
@@ -788,12 +800,14 @@ static void ble_start()
         xbox_hid->reportMap(ds5_descriptor, sizeof(ds5_descriptor));
         xbox_hid->setBatteryLevel(90);
         xbox_input = xbox_hid->inputReport(1);
-        xbox_hid->outputReport(2);
+        BLECharacteristic output = xbox_hid->outputReport(2);
+        hid_require_encryption(output, BLEPermission::ReadWriteEncrypted);
         for (auto &f : ds5_feature_sizes) {
             uint8_t data[64];
             uint16_t size = ds5_feature_report(f.id, data);
             BLECharacteristic feature = xbox_hid->featureReport(f.id);
             feature.setValue(data, size);
+            hid_require_encryption(feature, BLEPermission::ReadWriteEncrypted);
         }
     } else if (cfg.bt_profile == BT_PS4) {
         /* experimental: the wired DualShock 4 (descriptor, feature reports)
@@ -805,12 +819,14 @@ static void ble_start()
         xbox_hid->reportMap(ds4_descriptor, sizeof(ds4_descriptor));
         xbox_hid->setBatteryLevel(100);
         xbox_input = xbox_hid->inputReport(1);
-        xbox_hid->outputReport(5);
+        BLECharacteristic output = xbox_hid->outputReport(5);
+        hid_require_encryption(output, BLEPermission::ReadWriteEncrypted);
         for (auto &f : feature_sizes) {
             uint8_t data[64];
             uint16_t size = DS4Device::feature_report(f.id, data);
             BLECharacteristic feature = xbox_hid->featureReport(f.id);
             feature.setValue(data, size);
+            hid_require_encryption(feature, BLEPermission::ReadWriteEncrypted);
         }
     } else {
         xbox_hid->manufacturer("Microsoft");
@@ -819,8 +835,10 @@ static void ble_start()
         xbox_hid->reportMap(xbox_descriptor, sizeof(xbox_descriptor));
         xbox_hid->setBatteryLevel(100);
         xbox_input = xbox_hid->inputReport(1);
-        xbox_hid->outputReport(3);
+        BLECharacteristic output = xbox_hid->outputReport(3);
+        hid_require_encryption(output, BLEPermission::ReadWriteEncrypted);
     }
+    hid_require_encryption(xbox_input, BLEPermission::ReadEncrypted);
     server.start();
 
     BLEAdvertising adv = BLE.getAdvertising();

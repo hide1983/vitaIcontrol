@@ -214,7 +214,8 @@ Written by the installer; 512 bytes, little endian, the rest of the 4 KB sector 
 | Part | Status |
 |---|---|
 | ESP32-S3, wired PS4 controller (USB) | **works** on a Mac (repeated-button bug fixed and confirmed) |
-| ESP32-S3, Bluetooth LE Xbox / PS4 / PS5 | builds, **not tested** on a device; PS4/PS5 over Bluetooth LE probably refused by Apple |
+| ESP32-S3, Bluetooth LE Xbox | **works** (Xbox profile, reported by a user); forget the old pairing on the host after updating the firmware |
+| ESP32-S3, Bluetooth LE PS4 / PS5 | builds, **not tested** on a device; probably refused by Apple |
 | Classic ESP32, PS4 over Bluetooth | builds (ESP-IDF 6.1.1), **not tested** on a device |
 | Mac installer | builds and runs on a Mac (with the Vita app bundled) |
 | PS Vita app | builds (VitaSDK), **to try** on a Vita |
