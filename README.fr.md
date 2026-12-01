@@ -213,7 +213,7 @@ La carte retient la première Vita (son identité, en mémoire flash) et relâch
 
 | Partie | État |
 |---|---|
-| ESP32-S3, manette PS4 filaire (USB) | essayé sur Mac ; correctif des touches répétées à confirmer (partie USB reprise d'AirVita Pad, qui marche sur Mac, iPad, iPhone) |
+| ESP32-S3, manette PS4 filaire (USB) | **fonctionne** sur Mac (bug des touches répétées corrigé et confirmé) |
 | ESP32-S3, Bluetooth LE Xbox / PS4 / PS5 | compilé, **non testé** sur appareil ; PS4/PS5 en Bluetooth LE probablement refusés par Apple |
 | ESP32 classique, PS4 Bluetooth | compilé (ESP-IDF 6.1.1), **non testé** sur appareil |
 | Assistant Mac | compilé et utilisé sur Mac (avec l'application Vita embarquée) |
