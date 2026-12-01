@@ -216,8 +216,8 @@ Written by the installer; 512 bytes, little endian, the rest of the 4 KB sector 
 | ESP32-S3, wired PS4 controller (USB) | tried on a Mac; repeated-button fix to be confirmed (USB part taken from AirVita Pad, which works on Mac, iPad, iPhone) |
 | ESP32-S3, Bluetooth LE Xbox / PS4 / PS5 | builds, **not tested** on a device; PS4/PS5 over Bluetooth LE probably refused by Apple |
 | Classic ESP32, PS4 over Bluetooth | builds (ESP-IDF 6.1.1), **not tested** on a device |
-| Mac installer | builds and runs on a Mac |
-| PS Vita app | code checked against the VitaSDK headers, **to build and try** |
+| Mac installer | builds and runs on a Mac (with the Vita app bundled) |
+| PS Vita app | builds (VitaSDK), **to try** on a Vita |
 
 Feedback (issues) is welcome, especially on the Bluetooth modes.
 
