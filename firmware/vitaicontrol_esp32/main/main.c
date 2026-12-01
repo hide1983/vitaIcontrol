@@ -472,7 +472,7 @@ void app_main(void)
         }
         now = now_ms();
 
-        bool alive = have_state && now - last_packet_ms < PAD_FAILSAFE_MS && (state.flags & 1);
+        bool alive = have_state && (int32_t) (now - last_packet_ms) < PAD_FAILSAFE_MS && (state.flags & 1);
         bool host = cfg.bt_enabled && ds4_bt_connected();
 
         /* Bluetooth: 100 reports a second */

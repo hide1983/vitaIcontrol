@@ -1068,8 +1068,13 @@ void loop()
         handle_discovery();
         handle_data();
     }
+    /* read the time again: a packet received just now has last_packet_ms
+     * later than the "now" of the top of the loop, and the unsigned
+     * difference would wrap around: the buttons would be released for one
+     * report, then pressed again (repeated presses on the host) */
+    now = millis();
 
-    bool alive = have_state && now - last_packet_ms < PAD_FAILSAFE_MS && (state.flags & 1);
+    bool alive = have_state && (int32_t) (now - last_packet_ms) < PAD_FAILSAFE_MS && (state.flags & 1);
     Controls controls;
     read_controls(controls, !alive);
 
