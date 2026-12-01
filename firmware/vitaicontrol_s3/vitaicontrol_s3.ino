@@ -31,7 +31,9 @@
  *   discovery, Vita -> broadcast:47821  "AVPAD? 1\n"
  *             board -> Vita             "AVPAD! 1 <data port> <name>\n"
  *   input,     Vita -> board:47820      pad_packet_t below
- *   status,    board -> Vita (1 per s)  "AVPAD+ 1 usb=<0|1> paired=<0|1>\n"
+ *   status,    board -> Vita (1 per s)  "AVPAD+ 1 usb=<0|1> paired=<0|1> gap=<ms>\n"
+ *              (gap: longest wait between two packets of the Vita over the
+ *              last 5 to 10 s; the VitaIControl app shows it)
  *                                    or "AVPAD- 1 other-vita\n"
  * The first Vita heard is remembered (its token, in flash).
  *   BOOT held 3 s : forget the Vita
@@ -368,6 +370,7 @@ static uint8_t report_counter;
 static uint16_t sensor_timestamp;
 static uint32_t packets_ok, packets_rejected, reports_sent, outputs_received;
 static uint32_t gaps, max_gap_ms;   /* silences of the Vita longer than 100 ms (diagnosis) */
+static uint32_t window_gap, prev_window_gap, window_start_ms;   /* longest wait, per 5 s window */
 
 /* Bluetooth LE (Xbox) */
 static bool ble_started;
@@ -912,6 +915,7 @@ static void handle_data()
         bool fresh = !have_state || now - last_packet_ms > PAD_FAILSAFE_MS ||
                      (int32_t) (p.seq - last_seq) > 0;
         if (!fresh) continue;
+        if (have_state && now - last_packet_ms > window_gap) window_gap = now - last_packet_ms;
         if (have_state && now - last_packet_ms > 100) {
             uint32_t gap = now - last_packet_ms;
             gaps++;
@@ -1087,8 +1091,14 @@ void loop()
     /* tell the Vita how things are, once a second ("usb" = a host sees the controller) */
     if (have_state && now - last_status_ms >= 1000 && net) {
         last_status_ms = now;
-        char text[64];
-        snprintf(text, sizeof(text), "AVPAD+ 1 usb=%d paired=%d\n", host ? 1 : 0, paired ? 1 : 0);
+        if (now - window_start_ms >= 5000) {
+            prev_window_gap = window_gap;
+            window_gap = 0;
+            window_start_ms = now;
+        }
+        char text[80];
+        snprintf(text, sizeof(text), "AVPAD+ 1 usb=%d paired=%d gap=%u\n", host ? 1 : 0, paired ? 1 : 0,
+                 (unsigned) (window_gap > prev_window_gap ? window_gap : prev_window_gap));
         send_text(vita_ip, vita_port, text);
     }
 

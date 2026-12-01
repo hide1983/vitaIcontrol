@@ -263,6 +263,7 @@ static bool paired;
 static nvs_handle_t prefs;
 static struct sockaddr_in vita_addr;
 static uint32_t packets_ok, packets_rejected, gaps, max_gap_ms, last_rejected_status_ms;
+static uint32_t window_gap, prev_window_gap, window_start_ms;   /* longest wait, per 5 s window */
 
 static int open_udp(uint16_t port)
 {
@@ -334,6 +335,7 @@ static void handle_data(void)
         }
         bool fresh = !have_state || now - last_packet_ms > PAD_FAILSAFE_MS || (int32_t) (p.seq - last_seq) > 0;
         if (!fresh) continue;
+        if (have_state && now - last_packet_ms > window_gap) window_gap = now - last_packet_ms;
         if (have_state && now - last_packet_ms > 100) {
             uint32_t gap = now - last_packet_ms;
             gaps++;
@@ -467,8 +469,14 @@ void app_main(void)
         /* tell the Vita how things are ("usb" = a host sees the controller) */
         if (have_state && net && now - last_status_ms >= 1000) {
             last_status_ms = now;
-            char text[64];
-            snprintf(text, sizeof(text), "AVPAD+ 1 usb=%d paired=%d\n", host ? 1 : 0, paired ? 1 : 0);
+            if (now - window_start_ms >= 5000) {
+                prev_window_gap = window_gap;
+                window_gap = 0;
+                window_start_ms = now;
+            }
+            char text[80];
+            snprintf(text, sizeof(text), "AVPAD+ 1 usb=%d paired=%d gap=%" PRIu32 "\n", host ? 1 : 0, paired ? 1 : 0,
+                     window_gap > prev_window_gap ? window_gap : prev_window_gap);
             send_text(&vita_addr, text);
         }
 

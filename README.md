@@ -95,7 +95,7 @@ Pairings (Vita and Bluetooth devices) **survive reprogramming**: the installer d
 ## The PS Vita app
 
 - Waits for the Vita's Wi-Fi (chosen in **Settings > Network**), finds the board by itself and sends the buttons 100 times a second.
-- Shows the status (Wi-Fi, board found, controller seen by the Mac / iPad / iPhone) and a **live view** of the buttons sent.
+- Shows the status (Wi-Fi, board found, controller seen by the Mac / iPad / iPhone, **max Wi-Fi delay** measured by the board) and a **live view** of the buttons sent.
 - On-screen buttons: **PS**, **touchpad click**, **L1/L2** and **R1/R2** swaps, **Search** for the board again, **FR/EN**.
 - **SELECT + START for 2 s**: quit. The Vita does not go to sleep while the app is open.
 - Settings: `ux0:data/VitaIControl/config.txt` — `pad_ip=` (fixed address of the board, useful if the search fails; `192.168.4.1` for its access point), `swap_l`, `swap_r`, `lang`.
@@ -140,7 +140,7 @@ The **L1/L2** and **R1/R2** options swap the triggers.
 - **No port shows up**: try another (data) cable. Boards with a CH340 / CP2102 chip may need a driver on older macOS.
 - **Fast red blink although the password is right**, with a Wi-Fi 7 router (Freebox Ultra…): turn Wi-Fi 7 (802.11be) off in the router, or use the access point mode.
 - **"Board paired with another Vita"**: hold BOOT for 3 s on the board.
-- **A button repeats**: check in System Settings > Game Controllers that there is only **one** controller (e.g. not also the Vita over Bluetooth through AirVita's plugin); prefer the access point mode.
+- **A button repeats** (one press, several actions): usually Wi-Fi delay — a button released late becomes a long press, which games repeat. The VitaIControl app shows the **max Wi-Fi delay** measured by the board (green < 60 ms, orange < 150 ms, red above). If it is high: on the Vita, turn off **Settings > Power Save Settings > Use Wi-Fi in Power Save Mode**, move closer to the router, or use the board's **access point** mode. Also check in System Settings > Game Controllers that there is only **one** controller (e.g. not also the Vita over Bluetooth through AirVita's plugin).
 - **Board log**: "Board log" button of the installer (serial / UART port). The `AVPAD-STATUS` line gives the state; a `maxgap` (ms) above a few hundred means a busy Wi-Fi.
 - **Vita log**: `ux0:data/VitaIControl/log.txt`.
 
@@ -182,7 +182,7 @@ Programming a board by hand (without the installer): see [firmware/README.md](fi
 | discovery | Vita → UDP broadcast 47821 | `AVPAD? 1\n` |
 | answer | board → Vita | `AVPAD! 1 <port> <name>\n` |
 | buttons | Vita → board UDP 47820 | 36-byte `AVP1` packet (sequence number, Vita identity, SceCtrl buttons, sticks, touch zones, flags), 100 per second and on every change |
-| status | board → Vita, once a second | `AVPAD+ 1 usb=<0/1> paired=<0/1>\n` (usb = a device sees the controller) or `AVPAD- 1 other-vita\n` |
+| status | board → Vita, once a second | `AVPAD+ 1 usb=<0/1> paired=<0/1> gap=<ms>\n` (usb = a device sees the controller; gap = longest wait between two packets over the last 5–10 s) or `AVPAD- 1 other-vita\n` |
 
 The board remembers the first Vita (its identity, in flash) and releases every button after 900 ms without a packet.
 

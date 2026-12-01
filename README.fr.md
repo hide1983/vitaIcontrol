@@ -95,7 +95,7 @@ Les appairages (Vita et appareils Bluetooth) **survivent à une reprogrammation*
 ## L'application PS Vita
 
 - Attend que la Vita soit sur le Wi-Fi (choisi dans **Paramètres > Réseau**), trouve la carte toute seule et envoie les touches 100 fois par seconde.
-- Affiche l'état (Wi-Fi, carte trouvée, manette vue par le Mac / iPad / iPhone) et une **vue en direct** des touches envoyées.
+- Affiche l'état (Wi-Fi, carte trouvée, manette vue par le Mac / iPad / iPhone, **délai Wi-Fi max** mesuré par la carte) et une **vue en direct** des touches envoyées.
 - Boutons à l'écran : **PS**, **clic du pavé tactile**, échange **L1/L2** et **R1/R2**, **Rechercher** la carte, **FR/EN**.
 - **SELECT + START 2 s** : quitter. La Vita ne se met pas en veille tant que l'application est ouverte.
 - Réglages : `ux0:data/VitaIControl/config.txt` — `pad_ip=` (adresse fixe de la carte, utile si la recherche échoue ; `192.168.4.1` en point d'accès), `swap_l`, `swap_r`, `lang`.
@@ -140,7 +140,7 @@ Les options **L1/L2** et **R1/R2** échangent les gâchettes.
 - **Aucun port n'apparaît** : essayer un autre câble (de données). Les cartes à puce CH340 / CP2102 demandent parfois un pilote sur les anciens macOS.
 - **Rouge clignotant rapide alors que le mot de passe est bon**, avec une box Wi-Fi 7 (Freebox Ultra…) : désactiver le Wi-Fi 7 (802.11be) dans la box, ou utiliser le mode point d'accès.
 - **« Carte associée à une autre Vita »** : maintenir BOOT 3 s sur la carte.
-- **Une touche se répète** : vérifier dans Réglages Système > Manettes de jeu qu'il n'y a qu'**une** manette (par ex. pas aussi la Vita en Bluetooth via le plugin d'AirVita) ; préférer le mode point d'accès.
+- **Une touche se répète** (un appui, plusieurs actions) : le plus souvent un retard du Wi-Fi — une touche relâchée en retard devient un appui long, que les jeux répètent. L'application VitaIControl affiche le **délai Wi-Fi max** mesuré par la carte (vert < 60 ms, orange < 150 ms, rouge au-delà). S'il est élevé : sur la Vita, désactiver **Paramètres > Paramètres d'économie d'énergie > Utiliser le Wi-Fi en mode d'économie d'énergie**, se rapprocher de la box, ou passer la carte en **point d'accès**. Vérifier aussi dans Réglages Système > Manettes de jeu qu'il n'y a qu'**une** manette (par ex. pas aussi la Vita en Bluetooth via le plugin d'AirVita).
 - **Journal de la carte** : bouton « Journal de la carte » de l'assistant (prise série / UART). La ligne `AVPAD-STATUS` indique l'état ; `maxgap` (en ms) au-delà de quelques centaines signale un Wi-Fi chargé.
 - **Journal de la Vita** : `ux0:data/VitaIControl/log.txt`.
 
@@ -182,7 +182,7 @@ Programmer une carte à la main (sans l'assistant) : voir [firmware/README.fr.md
 | recherche | Vita → diffusion UDP 47821 | `AVPAD? 1\n` |
 | réponse | carte → Vita | `AVPAD! 1 <port> <nom>\n` |
 | touches | Vita → carte UDP 47820 | paquet de 36 octets `AVP1` (n° de séquence, identité de la Vita, touches SceCtrl, sticks, zones tactiles, drapeaux), 100 par seconde et à chaque changement |
-| état | carte → Vita, 1 par seconde | `AVPAD+ 1 usb=<0/1> paired=<0/1>\n` (usb = un appareil voit la manette) ou `AVPAD- 1 other-vita\n` |
+| état | carte → Vita, 1 par seconde | `AVPAD+ 1 usb=<0/1> paired=<0/1> gap=<ms>\n` (usb = un appareil voit la manette ; gap = plus longue attente entre deux paquets sur les 5–10 dernières secondes) ou `AVPAD- 1 other-vita\n` |
 
 La carte retient la première Vita (son identité, en mémoire flash) et relâche toutes les touches après 900 ms sans paquet.
 

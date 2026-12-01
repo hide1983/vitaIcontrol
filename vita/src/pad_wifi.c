@@ -64,6 +64,7 @@ static uint64_t last_discovery_us, last_status_us;
 
 static void *sender_main(void *arg);
 static int usb_ok, rejected;
+static int board_gap_ms = -1;   /* longest wait between two packets seen by the board, -1 = unknown */
 static unsigned int packets_sent, send_errors;
 
 static uint64_t now_us(void) { return sceKernelGetProcessTimeWide(); }
@@ -199,6 +200,8 @@ static void handle_message(char *buf, const struct sockaddr_in *from)
         int usb = u ? atoi(u + 4) : 0;
         if (usb != usb_ok) LOG("pad: adapter USB %s", usb ? "connected to the Mac" : "not connected");
         usb_ok = usb;
+        const char *g = strstr(buf, "gap=");
+        board_gap_ms = g ? atoi(g + 4) : -1;
         rejected = 0;
         last_status_us = now_us();
     } else if (!strncmp(buf, "AVPAD- 1", 8)) {
@@ -336,4 +339,5 @@ void pad_wifi_get_info(pad_wifi_info_t *info)
     info->rejected = rejected;
     info->host = info->found && !info->stale && !rejected && usb_ok;
     info->packets_sent = packets_sent;
+    info->gap_ms = board_gap_ms;
 }

@@ -38,6 +38,7 @@ typedef struct {
     char name[48];
     char ip[32];
     unsigned int packets_sent;
+    int gap_ms;             /* longest wait between two packets at the board (5-10 s), -1 = unknown */
 } pad_wifi_info_t;
 void pad_wifi_get_info(pad_wifi_info_t *info);
 

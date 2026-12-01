@@ -361,6 +361,7 @@ int main(void)
         ui_orb(68, 148, orb, pulse);
         ui_text_wrap(font, 100, 140, 350, 26, 0.8f, UI_TEXT, status, 0, 3);
         int y = 236;
+        int gap_warning = 0;
         if (connected) {
             net_ip(ip, sizeof(ip));
             net_ssid(ssid, sizeof(ssid));
@@ -372,6 +373,21 @@ int main(void)
                 snprintf(line, sizeof(line), TR("Carte : %s (%s)", "Board: %s (%s)"), info.name, info.ip);
                 ui_text_fit(font, 52, y, 400, 0.7f, UI_MUTED, line);
                 y += 30;
+            }
+            if (info.found && !info.stale && info.gap_ms >= 0) {
+                /* Wi-Fi delays: a button released late becomes a long press, that games repeat */
+                unsigned int c = info.gap_ms < 60 ? UI_OK : info.gap_ms < 150 ? UI_WARN : UI_BAD;
+                snprintf(line, sizeof(line), TR("Délai Wi-Fi max : %d ms", "Max Wi-Fi delay: %d ms"), info.gap_ms);
+                vita2d_draw_fill_circle(58, y - 6, 6, c);
+                ui_text_fit(font, 72, y, 380, 0.7f, UI_MUTED, line);
+                y += 28;
+                if (info.gap_ms >= 150) {
+                    gap_warning = 1;
+                    ui_text_wrap(font, 52, y, 396, 22, 0.6f, UI_WARN,
+                                 TR("Trop de retard : les touches peuvent se répéter. Désactive « Utiliser le Wi-Fi en mode d'économie d'énergie » (Paramètres > Économie d'énergie), rapproche la Vita de la box, ou passe la carte en point d'accès.",
+                                    "Too much delay: buttons may repeat. Turn off \"Use Wi-Fi in Power Save Mode\" (Settings > Power Save Settings), move the Vita closer to the router, or switch the board to access point mode."),
+                                 0, 4);
+                }
             }
             if (!info.found) {
                 ui_text_wrap(font, 52, y, 396, 24, 0.66f, UI_DIM,
@@ -385,7 +401,8 @@ int main(void)
                             "Connect the Vita to the Wi-Fi in Settings > Network > Wi-Fi Settings: the board's network (\"VitaIControl…\") or the one it is on. Then come back here."),
                          0, 6);
         }
-        ui_text_fit(font, 52, 418, 400, 0.62f, UI_DIM,
+        if (!gap_warning)
+            ui_text_fit(font, 52, 418, 400, 0.62f, UI_DIM,
                     TR("Pavé arrière : haut = L2 / R2, bas = L3 / R3", "Rear touchpad: top = L2 / R2, bottom = L3 / R3"));
 
         draw_controller(font, &pad, touch, 504, 104);
