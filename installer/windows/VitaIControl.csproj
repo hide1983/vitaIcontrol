@@ -1,0 +1,34 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- VitaIControl installer for Windows. .NET Framework 4.8 is part of
+       Windows 10 (1903+) and 11: a single small .exe, nothing to install. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <PlatformTarget>AnyCPU</PlatformTarget>
+    <Prefer32Bit>false</Prefer32Bit>
+    <AssemblyName>VitaIControl</AssemblyName>
+    <RootNamespace>VitaIControl</RootNamespace>
+    <ApplicationIcon>VitaIControl.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <Version>1.0.0</Version>
+    <Product>VitaIControl</Product>
+    <Description>VitaIControl installer: programs an ESP32 board so that the PS Vita becomes a controller</Description>
+    <Copyright>Copyright (c) 2026 AirVita / VitaIControl contributors. GPL-3.0-or-later.</Copyright>
+    <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
+    <Deterministic>true</Deterministic>
+    <DebugType>embedded</DebugType>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- reference assemblies of .NET Framework 4.8, so that any .NET SDK can build it -->
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+    <Reference Include="System.Management" />
+    <Reference Include="System.Net.Http" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="VitaIControl.ico" LogicalName="VitaIControl.ico" />
+  </ItemGroup>
+</Project>

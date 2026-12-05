@@ -1,0 +1,29 @@
+# Test build of the Windows installer, at each change of its source: the
+# zip (with the prebuilt ESP32-S3 program) is in the run's artifacts.
+# Releases are built by release.yml, from the programs compiled there.
+name: Windows installer (test build)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, windows-installer]
+    paths:
+      - 'installer/windows/**'
+      - '.github/workflows/windows-installer.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build (build.ps1)
+        shell: pwsh
+        run: ./installer/windows/build.ps1 -Version "test-$($env:GITHUB_SHA.Substring(0,7))"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VitaIControl-Windows-test
+          path: installer/windows/dist/*.zip

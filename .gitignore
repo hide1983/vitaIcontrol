@@ -17,3 +17,7 @@ installer/.tools/
 # misc
 .DS_Store
 log.txt
+installer/windows/work/
+installer/windows/dist/
+installer/windows/bin/
+installer/windows/obj/
