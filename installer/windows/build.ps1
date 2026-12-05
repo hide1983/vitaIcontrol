@@ -47,7 +47,12 @@ Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing
 Expand-Archive $zip -DestinationPath (Join-Path $Work "esptool") -Force
 $exe = Get-ChildItem -Recurse -Filter esptool.exe (Join-Path $Work "esptool") | Select-Object -First 1
 if (-not $exe) { throw "esptool.exe not found in $url" }
-Copy-Item -Recurse $exe.Directory.FullName (Join-Path $App "esptool")
+# esptool.exe is self-contained: espefuse, espsecure... are not needed
+New-Item -ItemType Directory -Force (Join-Path $App "esptool") | Out-Null
+foreach ($f in @("esptool.exe", "LICENSE", "README.md")) {
+    $src = Join-Path $exe.Directory.FullName $f
+    if (Test-Path $src) { Copy-Item $src (Join-Path $App "esptool") }
+}
 
 Write-Host "== 3/3 board programs and Vita app"
 $missing = @()
