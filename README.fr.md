@@ -15,7 +15,7 @@ PS Vita ──Wi-Fi──► carte ESP32 ───┼── Bluetooth LE ──�
 
 Le projet contient trois parties :
 
-- **VitaIControl pour Mac** : un assistant qui fait tout : il programme la carte (programme + réglages Wi-Fi et Bluetooth) et installe l'application sur la Vita, sans Arduino, sans Terminal, sans client FTP.
+- **VitaIControl pour Mac et Windows** : un assistant qui fait tout : il programme la carte (programme + réglages Wi-Fi et Bluetooth) et installe l'application sur la Vita, sans Arduino, sans Terminal, sans client FTP.
 - **Les programmes des cartes** : ESP32-S3 (filaire + Bluetooth LE) et ESP32 classique (Bluetooth classique).
 - **VitaIControl pour PS Vita** : une application simple qui se connecte au Wi-Fi et fait de la Vita une manette.
 
@@ -29,6 +29,7 @@ Il reprend la partie manette d'[AirVita](https://github.com/hide1983/air-vita) (
 - [Wi-Fi : deux modes](#wi-fi--deux-modes)
 - [Bluetooth](#bluetooth)
 - [L'assistant Mac](#lassistant-mac)
+- [L'assistant Windows](#lassistant-windows)
 - [L'application PS Vita](#lapplication-ps-vita)
 - [Correspondance des touches](#correspondance-des-touches)
 - [Voyants et bouton BOOT](#voyants-et-bouton-boot)
@@ -53,7 +54,7 @@ Carte ESP32-S3 testée : **ESP32-S3 Mini** (une seule prise USB-C, LED RGB sur G
 
 | Pour | Il faut |
 |---|---|
-| **Assistant** | un Mac sous **macOS 13 Ventura** ou plus récent (Apple Silicon ou Intel) |
+| **Assistant** | un Mac sous **macOS 13 Ventura** ou plus récent (Apple Silicon ou Intel), ou un PC sous **Windows 10 (1903+) ou 11** |
 | **Carte** | un ESP32-S3 ou un ESP32 classique, avec 4 Mo de mémoire flash (le cas de presque toutes les cartes) |
 | **Wi-Fi** | un réseau **2,4 GHz** (la Vita et l'ESP32 ne connaissent pas le 5 GHz), ou le point d'accès de la carte |
 | **PS Vita** | une Vita modifiée (HENkaku / Ensō ou h-encore) avec **VitaShell** pour installer le `.vpk` |
@@ -61,8 +62,8 @@ Carte ESP32-S3 testée : **ESP32-S3 Mini** (une seule prise USB-C, LED RGB sur G
 
 ## Installation rapide
 
-1. **Fabriquer l'assistant** (voir [Fabriquer soi-même](#fabriquer-soi-même)) : `bash installer/make_release.sh`, puis ouvrir `installer/dist/VitaIControl.app`. Il contient les programmes des cartes et l'application Vita.
-2. **Suivre ses étapes** : **Carte → Bluetooth → Wi-Fi → Programmer** (carte branchée au Mac), puis **PS Vita** (ouvrir VitaShell et appuyer sur SELECT : l'assistant trouve la Vita, installe l'application et la règle pour ta carte), puis **Jouer** (ce qu'il reste à faire, pas à pas).
+1. **Récupérer l'assistant** dans les [versions (Releases)](https://github.com/hide1983/vitaIcontrol/releases) : `VitaIControl-<version>.zip` pour Mac, `VitaIControl-Windows-<version>.zip` pour Windows (décompresser tout le dossier, puis lancer `VitaIControl.exe`). Ou le fabriquer (voir [Fabriquer soi-même](#fabriquer-soi-même)). Il contient les programmes des cartes et l'application Vita.
+2. **Suivre ses étapes** : **Carte → Bluetooth → Wi-Fi → Programmer** (carte branchée au Mac ou au PC), puis **PS Vita** (ouvrir VitaShell et appuyer sur SELECT : l'assistant trouve la Vita, installe l'application et la règle pour ta carte), puis **Jouer** (ce qu'il reste à faire, pas à pas).
 
 ## Wi-Fi : deux modes
 
@@ -91,6 +92,16 @@ Sans réglages de l'assistant, la carte crée le point d'accès `VitaIControl-XX
 Les appairages (Vita et appareils Bluetooth) **survivent à une reprogrammation** : l'assistant n'écrit pas dans la zone NVS (0x9000–0xE000), sauf si « oublier les appairages » est coché.
 
 **Premier lancement** (application non signée par un développeur Apple) : macOS 15+ → Réglages Système > Confidentialité et sécurité > **Ouvrir quand même** ; macOS 13–14 → clic droit sur l'application > **Ouvrir**.
+
+## L'assistant Windows
+
+Les mêmes étapes et les mêmes réglages que l'assistant Mac, dans un `VitaIControl.exe` pour **Windows 10 (1903+) et 11** (.NET Framework 4.8, déjà inclus dans Windows : rien à installer). Décompresse **tout** le dossier `VitaIControl-Windows-<version>.zip` : `esptool\`, `firmware\` et `VitaIControl.vpk` doivent rester à côté du `.exe`.
+
+- **Application non signée** : Windows peut afficher « Windows a protégé votre ordinateur » : **Informations complémentaires** > **Exécuter quand même**.
+- **Port de la carte** : affiché par exemple `COM5 — USB-SERIAL CH340`. Les cartes à puce CH340 ou CP2102 peuvent demander leur pilote (souvent proposé par Windows Update). La prise USB native de l'ESP32-S3 n'en demande pas.
+- **Liste des Wi-Fi** : Windows 11 ne montre les réseaux alentour que si la localisation est activée (Paramètres > Confidentialité et sécurité > Localisation, avec « Autoriser les applications de bureau à accéder à votre localisation ») ; sinon tape le nom. **Mot de passe enregistré** reprend celui que Windows garde pour ce Wi-Fi.
+- **Chercher la carte sur le Wi-Fi** : si Windows demande si VitaIControl peut utiliser le réseau, accepte (réseau privé).
+- **La Vita** : serveur FTP de VitaShell, par le `curl.exe` de Windows (Windows 10 1803 ou plus récent).
 
 ## L'application PS Vita
 
@@ -150,6 +161,9 @@ Les options **L1/L2** et **R1/R2** échangent les gâchettes.
 # l'assistant Mac + les deux programmes de carte
 cd installer && bash make_release.sh      # -> installer/dist/VitaIControl.app et VitaIControl-1.0.zip
 
+# l'assistant Windows (PowerShell, SDK .NET), avec les programmes de firmware/prebuilt
+powershell -ExecutionPolicy Bypass -File installer\windows\build.ps1   # -> installer/windows/dist/VitaIControl-Windows-1.0.zip
+
 # l'application PS Vita
 cd vita && bash build.sh                  # -> vita/build/VitaIControl.vpk
 ```
@@ -165,7 +179,7 @@ cd vita && bash build.sh                  # -> vita/build/VitaIControl.vpk
 
 ### Fichiers des versions et leur vérification
 
-Les fichiers des versions sont fabriqués par GitHub Actions depuis les sources de ce dépôt (`.github/workflows/release.yml`, `STRICT=1`) : l'assistant `VitaIControl-<version>.zip`, `VitaIControl.vpk`, les deux programmes de carte (`vitaicontrol_s3.bin`, `vitaicontrol_esp32.bin`, à écrire en `0x0` avec esptool), les programmes non allégés (`VitaIControl-debug-symbols.zip`) et `SHA256SUMS.txt`. Chaque fichier a une attestation de provenance signée :
+Les fichiers des versions sont fabriqués par GitHub Actions depuis les sources de ce dépôt (`.github/workflows/release.yml`, `STRICT=1`) : les assistants `VitaIControl-<version>.zip` (Mac) et `VitaIControl-Windows-<version>.zip` (Windows, fabriqué sur une machine Windows avec les programmes et l'application Vita de la même exécution), `VitaIControl.vpk`, les deux programmes de carte (`vitaicontrol_s3.bin`, `vitaicontrol_esp32.bin`, à écrire en `0x0` avec esptool), les programmes non allégés (`VitaIControl-debug-symbols.zip`) et `SHA256SUMS.txt`. Chaque fichier a une attestation de provenance signée :
 
 ```sh
 gh attestation verify VitaIControl-1.0.zip -R hide1983/vitaIcontrol   # fabriqué depuis ce dépôt ?
@@ -180,7 +194,7 @@ Programmer une carte à la main (sans l'assistant) : voir [firmware/README.fr.md
 
 | Dossier | Rôle |
 |---|---|
-| [`installer/`](installer/README.fr.md) | l'assistant Mac (SwiftUI) et `make_release.sh` |
+| [`installer/`](installer/README.fr.md) | l'assistant Mac (SwiftUI) et `make_release.sh` ; `installer/windows/` : l'assistant Windows (C# WinForms) et `build.ps1` |
 | [`firmware/`](firmware/README.fr.md) | programmes des cartes : `vitaicontrol_s3/` (Arduino), `vitaicontrol_esp32/` (ESP-IDF), `prebuilt/` |
 | [`vita/`](vita/README.fr.md) | l'application PS Vita (VitaSDK) |
 
@@ -227,6 +241,7 @@ La carte retient la première Vita (son identité, en mémoire flash) et relâch
 | ESP32-S3, Bluetooth LE PS4 / PS5 | compilé, **non testé** sur appareil ; probablement refusés par Apple |
 | ESP32 classique, PS4 Bluetooth | compilé (ESP-IDF 6.1.1), **non testé** sur appareil |
 | Assistant Mac | compilé et utilisé sur Mac (avec l'application Vita embarquée) |
+| Assistant Windows | compilé par GitHub Actions, son autotest passe (secteur de réglages identique à celui du Mac, toutes les pages dans les deux langues) ; **pas encore essayé** avec une carte et une Vita |
 | Application PS Vita | **fonctionne** (installée par l'assistant) |
 
 Les retours (issues) sont les bienvenus, surtout sur les modes Bluetooth.

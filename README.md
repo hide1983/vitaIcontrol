@@ -15,7 +15,7 @@ PS Vita ──Wi-Fi──► ESP32 board ───┼── Bluetooth LE ──�
 
 The project has three parts:
 
-- **VitaIControl for Mac**: an installer that does everything: programs the board (firmware + Wi-Fi and Bluetooth settings) and installs the Vita app, with no Arduino, no Terminal and no FTP client.
+- **VitaIControl for Mac and Windows**: an installer that does everything: programs the board (firmware + Wi-Fi and Bluetooth settings) and installs the Vita app, with no Arduino, no Terminal and no FTP client.
 - **The board firmware**: ESP32-S3 (wired + Bluetooth LE) and classic ESP32 (classic Bluetooth).
 - **VitaIControl for PS Vita**: a simple app that connects to the Wi-Fi and turns the Vita into a controller.
 
@@ -29,6 +29,7 @@ It reuses the controller part of [AirVita](https://github.com/hide1983/air-vita)
 - [Wi-Fi: two modes](#wi-fi-two-modes)
 - [Bluetooth](#bluetooth)
 - [The Mac installer](#the-mac-installer)
+- [The Windows installer](#the-windows-installer)
 - [The PS Vita app](#the-ps-vita-app)
 - [Button mapping](#button-mapping)
 - [LEDs and BOOT button](#leds-and-boot-button)
@@ -53,7 +54,7 @@ Tested ESP32-S3 board: **ESP32-S3 Mini** (single USB-C port, RGB LED on GPIO 21)
 
 | For | You need |
 |---|---|
-| **Installer** | a Mac with **macOS 13 Ventura** or later (Apple Silicon or Intel) |
+| **Installer** | a Mac with **macOS 13 Ventura** or later (Apple Silicon or Intel), or a PC with **Windows 10 (1903+) or 11** |
 | **Board** | an ESP32-S3 or a classic ESP32 with 4 MB of flash (almost every board) |
 | **Wi-Fi** | a **2.4 GHz** network (the Vita and the ESP32 cannot use 5 GHz), or the board's access point |
 | **PS Vita** | a modded Vita (HENkaku / Ensō or h-encore) with **VitaShell** to install the `.vpk` |
@@ -61,8 +62,8 @@ Tested ESP32-S3 board: **ESP32-S3 Mini** (single USB-C port, RGB LED on GPIO 21)
 
 ## Quick start
 
-1. **Build the installer** (see [Building it yourself](#building-it-yourself)): `bash installer/make_release.sh`, then open `installer/dist/VitaIControl.app`. It contains the board firmware and the Vita app.
-2. **Follow its steps**: **Board → Bluetooth → Wi-Fi → Program** (plug the board into the Mac), then **PS Vita** (open VitaShell and press SELECT: the installer finds the Vita, installs the app and sets it up for your board), then **Play** (what is left to do, step by step).
+1. **Get the installer** from the [Releases](https://github.com/hide1983/vitaIcontrol/releases): `VitaIControl-<version>.zip` for Mac, `VitaIControl-Windows-<version>.zip` for Windows (extract the whole folder, then run `VitaIControl.exe`). Or build it (see [Building it yourself](#building-it-yourself)). It contains the board firmware and the Vita app.
+2. **Follow its steps**: **Board → Bluetooth → Wi-Fi → Program** (plug the board into the Mac or PC), then **PS Vita** (open VitaShell and press SELECT: the installer finds the Vita, installs the app and sets it up for your board), then **Play** (what is left to do, step by step).
 
 ## Wi-Fi: two modes
 
@@ -91,6 +92,16 @@ Without settings from the installer, the board creates the access point `VitaICo
 Pairings (Vita and Bluetooth devices) **survive reprogramming**: the installer does not write to the NVS area (0x9000–0xE000), unless "forget the pairings" is ticked.
 
 **First launch** (app not signed by an Apple developer): macOS 15+ → System Settings > Privacy & Security > **Open Anyway**; macOS 13–14 → right-click the app > **Open**.
+
+## The Windows installer
+
+The same steps and the same settings as the Mac installer, in a `VitaIControl.exe` for **Windows 10 (1903+) and 11** (.NET Framework 4.8, already part of Windows: nothing to install). Extract the **whole** `VitaIControl-Windows-<version>.zip` folder: `esptool\`, `firmware\` and `VitaIControl.vpk` must stay next to the `.exe`.
+
+- **Unsigned app**: Windows may show "Windows protected your PC": **More info** > **Run anyway**.
+- **Board port**: shown as `COM5 — USB-SERIAL CH340`, for example. Boards with a CH340 or CP2102 chip may need their driver (often offered by Windows Update). The ESP32-S3's native USB port needs no driver.
+- **Wi-Fi list**: Windows 11 shows the nearby networks only when location is on (Settings > Privacy & security > Location, with "Let desktop apps access your location"); otherwise type the name. **Saved password** takes the one Windows keeps for that Wi-Fi.
+- **Look for the board on the Wi-Fi**: if Windows asks whether VitaIControl may use the network, allow it (private network).
+- **The Vita**: VitaShell's FTP server, through Windows' `curl.exe` (Windows 10 1803 or later).
 
 ## The PS Vita app
 
@@ -150,6 +161,9 @@ The **L1/L2** and **R1/R2** options swap the triggers.
 # the Mac installer + both board firmwares
 cd installer && bash make_release.sh      # -> installer/dist/VitaIControl.app and VitaIControl-1.0.zip
 
+# the Windows installer (PowerShell, .NET SDK), with the programs of firmware/prebuilt
+powershell -ExecutionPolicy Bypass -File installer\windows\build.ps1   # -> installer/windows/dist/VitaIControl-Windows-1.0.zip
+
 # the PS Vita app
 cd vita && bash build.sh                  # -> vita/build/VitaIControl.vpk
 ```
@@ -165,7 +179,7 @@ cd vita && bash build.sh                  # -> vita/build/VitaIControl.vpk
 
 ### Release files and their verification
 
-Release files are built by GitHub Actions from this repository's source (`.github/workflows/release.yml`, `STRICT=1`): the installer `VitaIControl-<version>.zip`, `VitaIControl.vpk`, the two board programs (`vitaicontrol_s3.bin`, `vitaicontrol_esp32.bin`, to write at `0x0` with esptool), the unstripped programs (`VitaIControl-debug-symbols.zip`) and `SHA256SUMS.txt`. Each file has a signed build provenance attestation:
+Release files are built by GitHub Actions from this repository's source (`.github/workflows/release.yml`, `STRICT=1`): the installers `VitaIControl-<version>.zip` (Mac) and `VitaIControl-Windows-<version>.zip` (Windows, built on a Windows machine with the programs and the Vita app of the same run), `VitaIControl.vpk`, the two board programs (`vitaicontrol_s3.bin`, `vitaicontrol_esp32.bin`, to write at `0x0` with esptool), the unstripped programs (`VitaIControl-debug-symbols.zip`) and `SHA256SUMS.txt`. Each file has a signed build provenance attestation:
 
 ```sh
 gh attestation verify VitaIControl-1.0.zip -R hide1983/vitaIcontrol   # built from this repository?
@@ -180,7 +194,7 @@ Programming a board by hand (without the installer): see [firmware/README.md](fi
 
 | Folder | Role |
 |---|---|
-| [`installer/`](installer/README.md) | the Mac installer (SwiftUI) and `make_release.sh` |
+| [`installer/`](installer/README.md) | the Mac installer (SwiftUI) and `make_release.sh`; `installer/windows/`: the Windows installer (C# WinForms) and `build.ps1` |
 | [`firmware/`](firmware/README.md) | board firmware: `vitaicontrol_s3/` (Arduino), `vitaicontrol_esp32/` (ESP-IDF), `prebuilt/` |
 | [`vita/`](vita/README.md) | the PS Vita app (VitaSDK) |
 
@@ -227,6 +241,7 @@ Written by the installer; 512 bytes, little endian, the rest of the 4 KB sector 
 | ESP32-S3, Bluetooth LE PS4 / PS5 | builds, **not tested** on a device; probably refused by Apple |
 | Classic ESP32, PS4 over Bluetooth | builds (ESP-IDF 6.1.1), **not tested** on a device |
 | Mac installer | builds and runs on a Mac (with the Vita app bundled) |
+| Windows installer | builds on GitHub Actions, its self-test passes (settings sector identical to the Mac one, every page in both languages); **not yet tried** with a board and a Vita |
 | PS Vita app | **works** (installed by the installer) |
 
 Feedback (issues) is welcome, especially on the Bluetooth modes.

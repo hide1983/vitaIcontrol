@@ -503,8 +503,8 @@ namespace VitaIControl
                     b.Controls.Add(list);
                 }
                 if (model.WifiMessage != null) Caption(b, model.WifiMessage, model.WifiMessage, Theme.Warning);
-                ssidBox = Field(model.StaSSID, v => model.StaSSID = v, 220, false, true, L("nom du Wi-Fi", "Wi-Fi name"));
-                staPasswordBox = Field(model.StaPassword, v => model.StaPassword = v, 220, true, !model.StaOpen, L("mot de passe", "password"));
+                ssidBox = Field(model.StaSSID, v => model.StaSSID = v, 200, false, true, L("nom du Wi-Fi", "Wi-Fi name"));
+                staPasswordBox = Field(model.StaPassword, v => model.StaPassword = v, 190, true, !model.StaOpen, L("mot de passe", "password"));
                 var show = new CheckBox { Text = L("afficher", "show"), AutoSize = true, Padding = new Padding(0, 4, 0, 0) };
                 var pwBox = staPasswordBox;
                 show.CheckedChanged += (s, e) => pwBox.UseSystemPasswordChar = !show.Checked;
