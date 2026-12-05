@@ -16,6 +16,7 @@ namespace VitaIControl
     class MainForm : Form
     {
         readonly Model model = new Model();
+        internal Model ModelForTests => model;
 
         readonly Panel sidebar = new Panel();
         readonly Panel pageHost = new Panel();

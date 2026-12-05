@@ -23,6 +23,18 @@ jobs:
       - name: Build (build.ps1)
         shell: pwsh
         run: ./installer/windows/build.ps1 -Version "test-$($env:GITHUB_SHA.Substring(0,7))"
+      - name: Self-test (settings sector, every page in both languages)
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "selftest"
+          $p = Start-Process -Wait -PassThru -FilePath installer/windows/dist/VitaIControl/VitaIControl.exe -ArgumentList '--selftest', $dir
+          Get-Content (Join-Path $dir "selftest.txt")
+          if ($p.ExitCode -ne 0) { throw "self-test failed ($($p.ExitCode))" }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: selftest-pages
+          path: ${{ runner.temp }}/selftest/
       - uses: actions/upload-artifact@v4
         with:
           name: VitaIControl-Windows-test

@@ -19,9 +19,12 @@ permissions:
   attestations: write    # store the attestations
 
 jobs:
+  # the boards' programs, the Vita app and the Mac installer
   build:
     runs-on: macos-latest
     timeout-minutes: 120
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
 
@@ -46,12 +49,12 @@ jobs:
           VIC_VERSION: ${{ steps.version.outputs.version }}
         run: bash installer/make_release.sh
 
-      - name: Collect the files and their checksums
+      - name: Collect the files
         run: |
           mkdir -p release
           cp installer/dist/VitaIControl-*.zip release/
           cp vita/build/VitaIControl.vpk release/
-          # the board programs alone (also inside the app), for esptool:
+          # the board programs alone (also inside the installers), for esptool:
           #   esptool --chip esp32s3 write_flash 0x0 vitaicontrol_s3.bin
           #   esptool --chip esp32 write_flash 0x0 vitaicontrol_esp32.bin
           cp installer/dist/VitaIControl.app/Contents/Resources/firmware/vitaicontrol_s3.bin release/
@@ -59,6 +62,49 @@ jobs:
           # unstripped programs of this exact build: needed to read a crash
           # dump of the board (esp-coredump) or of the Vita (vita-parse-core)
           (cd installer/dist/debug && zip -q -X ../../../release/VitaIControl-debug-symbols.zip *.elf)
+          ls -l release
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-build
+          path: release/
+
+  # the Windows installer, with the programs and the Vita app built above
+  windows:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: mac-build
+          path: mac-build
+      - name: Build the Windows installer (build.ps1)
+        shell: pwsh
+        run: ./installer/windows/build.ps1 -FirmwareDir mac-build -VitaVpk mac-build/VitaIControl.vpk -Version "${{ needs.build.outputs.version }}" -Strict
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-build
+          path: installer/windows/dist/VitaIControl-Windows-*.zip
+
+  # checksums, attestations, and the files attached to the release
+  publish:
+    needs: [build, windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: mac-build
+          path: release
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-build
+          path: release
+
+      - name: Checksums
+        run: |
           cd release
           shasum -a 256 * > SHA256SUMS.txt
           cat SHA256SUMS.txt
@@ -73,7 +119,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: vitaicontrol-${{ steps.version.outputs.version }}
+          name: vitaicontrol-${{ needs.build.outputs.version }}
           path: release/
 
       - name: Attach the files to the release
@@ -101,7 +147,7 @@ jobs:
           # notes: the "Verify the files" block of this run, replacing an older one
           gh release view "$TAG" --json body -q .body -R "$GITHUB_REPOSITORY" > body.md
           awk '/^---$/ && !skip { hold = $0; next } hold != "" { if ($0 ~ /^\*\*Verify the files\*\*/) { skip = 1; fences = 0; hold = ""; next } print hold; hold = "" } skip { if ($0 ~ /^```/ && ++fences == 2) skip = 0; next } { print } END { if (hold != "") print hold }' body.md > notes.md
-          # trailing blank lines out (perl: macOS sed -i wants a suffix argument)
+          # trailing blank lines out
           perl -0pi -e 's/\s+\z/\n/' notes.md
           printf '\n---\n**Verify the files**: built by GitHub Actions from commit `%s` ([run](%s/%s/actions/runs/%s)).\n\n```sh\ngh attestation verify <file> -R %s\nshasum -a 256 -c SHA256SUMS.txt\n```\n' \
             "$GITHUB_SHA" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$GITHUB_REPOSITORY" >> notes.md

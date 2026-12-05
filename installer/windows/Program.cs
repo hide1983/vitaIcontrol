@@ -19,9 +19,16 @@ namespace VitaIControl
     static class Program
     {
         [STAThread]
-        static void Main()
+        static void Main(string[] args)
         {
             Lang.Load();
+            if (args.Length == 2 && args[0] == "--selftest")
+            {
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                SelfTest.Run(args[1]);
+                return;
+            }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             Application.ThreadException += (s, e) =>
