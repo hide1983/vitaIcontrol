@@ -509,7 +509,9 @@ namespace VitaIControl
                 byte[] currentBytes = await ftp.Download(VitaConfig.AppPath);
                 string current = currentBytes == null ? "" : Encoding.UTF8.GetString(currentBytes);
                 var values = new Dictionary<string, string> { { "lang", Lang.Code } };
-                values["pad_ip"] = BoardAddressForVita ?? (VitaConfig.Value("pad_ip", current) ?? "");
+                /* the board's address, or empty: the app then looks for the board by itself (an old
+                 * address, e.g. 192.168.4.1 of the access point mode, would hide it) */
+                values["pad_ip"] = BoardAddressForVita ?? "";
                 if (VitaConfig.Value("token", current) == null)
                 {
                     string token = airVitaText == null ? null : VitaConfig.Value("agent_token", airVitaText);
@@ -523,7 +525,7 @@ namespace VitaIControl
                 if (AlsoAirVita && airVitaText != null)
                 {
                     var av = new Dictionary<string, string> { { "pad", "wifi" } };
-                    if (BoardAddressForVita != null) av["pad_ip"] = BoardAddressForVita;
+                    av["pad_ip"] = BoardAddressForVita ?? "";
                     await ftp.UploadData(Encoding.UTF8.GetBytes(VitaConfig.Update(airVitaText, av)), "config.txt", "ux0:/data/AirVita");
                     Say(L("AirVita réglé : manette Wi-Fi", "AirVita set: Wi-Fi controller"));
                 }
