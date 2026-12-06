@@ -19,7 +19,7 @@ The project has three parts:
 - **The board firmware**: ESP32-S3 (wired + Bluetooth LE) and classic ESP32 (classic Bluetooth).
 - **VitaIControl for PS Vita**: a simple app that connects to the Wi-Fi and turns the Vita into a controller.
 
-It reuses the controller part of [AirVita](https://github.com/hide1983/air-vita) (same protocol: AirVita with `pad=wifi` also works with these boards), without the screen mirroring.
+It reuses the controller part of [AirVita](https://github.com/hide1983/air-vita) (same protocol, version 2 with signed packets: AirVita 1.06+ with `pad=wifi` and its Moonlight plugin also drive these boards), without the screen mirroring.
 
 ## Contents
 
@@ -184,16 +184,17 @@ Programming a board by hand (without the installer): see [firmware/README.md](fi
 | [`firmware/`](firmware/README.md) | board firmware: `vitaicontrol_s3/` (Arduino), `vitaicontrol_esp32/` (ESP-IDF), `prebuilt/` |
 | [`vita/`](vita/README.md) | the PS Vita app (VitaSDK) |
 
-### Vita → board protocol (AirVita's)
+### Vita → board protocol (AirVita's, version 2)
 
 | Message | Direction | Content |
 |---|---|---|
-| discovery | Vita → UDP broadcast 47821 | `AVPAD? 1\n` |
-| answer | board → Vita | `AVPAD! 1 <port> <name>\n` |
-| buttons | Vita → board UDP 47820 | 36-byte `AVP1` packet (sequence number, Vita identity, SceCtrl buttons, sticks, touch zones, flags), 100 per second and on every change |
-| status | board → Vita, once a second | `AVPAD+ 1 usb=<0/1> paired=<0/1> gap=<ms> in=<n> out=<n>\n` (usb = a device sees the controller; gap = longest wait between two packets over the last 5–10 s; in / out = presses received from the Vita / sent to the host, shown by the Vita app — touch the status card to reset) or `AVPAD- 1 other-vita\n` |
+| discovery | Vita → UDP broadcast 47821 | `AVPAD? 2\n` |
+| answer | board → Vita | `AVPAD! 2 <port> <paired 0/1> <name>\n` |
+| pairing | Vita → board UDP 47820 | `AVKEY 2 <key, 32 hex>\n`, only to a board that says paired=0 |
+| buttons | Vita → board UDP 47820 | 40-byte `AVP2` packet (sequence number, Vita id, session, SceCtrl buttons, sticks, touch zones, flags, HMAC-SHA256 signature), 100 per second and on every change |
+| status | board → Vita, once a second | `AVPAD+ 2 usb=<0/1> paired=<0/1> gap=<ms> in=<n> out=<n>\n` (usb = a device sees the controller; gap = longest wait between two packets over the last 5–10 s; in / out = presses received from the Vita / sent to the host, shown by the Vita app — touch the status card to reset) or `AVPAD- 2 other-vita\n` |
 
-The board remembers the first Vita (its identity, in flash) and releases every button after 900 ms without a packet.
+The board remembers the first Vita's key (in flash) and then only accepts packets signed with it; replayed packets are dropped (session + sequence number). It releases every button after 900 ms without a packet. The signing code (`avsec.c`) is AirVita's, the same in the two firmwares and the Vita app. The Vita app still drives a board not updated yet (protocol 1, unsigned) and asks to update it.
 
 ### Settings sector `vicfg` (0x290000, same on both boards)
 

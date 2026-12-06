@@ -19,6 +19,8 @@
 #include <psp2/kernel/threadmgr.h>
 
 #include "pad_wifi.h"
+#include "avsec.h"
+#include "net.h"
 #include "i18n.h"
 #include "log.h"
 
@@ -30,6 +32,10 @@
 #define RESEND_US             10000ULL
 #define SENDER_TICK_US        2000
 
+/* protocol 2: signed packets (avsec.h), as AirVita 1.06+ */
+typedef avsec_pad_packet_t pad_packet_t;
+
+/* protocol 1: boards not updated yet (VitaIControl 1.0, AirVita Pad before 1.06) */
 typedef struct __attribute__((packed)) {
     char magic[4];        /* "AVP1" */
     uint32_t seq;
@@ -39,13 +45,17 @@ typedef struct __attribute__((packed)) {
     uint8_t touch;
     uint8_t flags;        /* bit 0: active */
     uint16_t reserved;
-} pad_packet_t;
+} pad_packet_v1_t;
 
-_Static_assert(sizeof(pad_packet_t) == 36, "pad packet layout");
+_Static_assert(sizeof(pad_packet_v1_t) == 36, "pad packet layout (v1)");
 
 static int sock = -1;
-static uint8_t token[16];
-static uint32_t seq;
+static uint8_t key[AVSEC_KEY_LEN], key_id[AVSEC_ID_LEN];
+static int have_key;
+static uint32_t seq, session;
+static int old_board;              /* answers "AVPAD! 1": unsigned packets, firmware to update */
+static int board_paired = 1;       /* last pairing state the board told us */
+static uint64_t last_key_us;
 
 static struct sockaddr_in pad_addr;
 static int found;
@@ -72,14 +82,6 @@ static unsigned int packets_sent, send_errors;
 
 static uint64_t now_us(void) { return sceKernelGetProcessTimeWide(); }
 
-static int hexval(char c)
-{
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-    return -1;
-}
-
 static void set_nonblocking(int fd)
 {
 #ifdef SO_NBIO
@@ -93,12 +95,12 @@ static void set_nonblocking(int fd)
 
 int pad_wifi_init(const char *token_hex, const char *pad_ip)
 {
-    memset(token, 0, sizeof(token));
-    for (int i = 0; token_hex && i < 16 && token_hex[i * 2] && token_hex[i * 2 + 1]; i++) {
-        int hi = hexval(token_hex[i * 2]), lo = hexval(token_hex[i * 2 + 1]);
-        if (hi < 0 || lo < 0) break;
-        token[i] = (uint8_t) (hi << 4 | lo);
-    }
+    have_key = token_hex && strlen(token_hex) >= AVSEC_KEY_LEN * 2 && avsec_unhex(token_hex, key, sizeof(key)) == 0;
+    if (have_key) avsec_id(key, key_id);
+    else LOG("pad: no valid token, the board cannot be paired");
+    /* a new session each launch: the board drops replayed packets */
+    if (net_random(&session, sizeof(session)) != 0 || !session)
+        session = (uint32_t) sceKernelGetProcessTimeWide() | 1;
     have_fixed_ip = pad_ip && pad_ip[0] && inet_pton(AF_INET, pad_ip, &fixed_ip) == 1;
 
     sock = socket(AF_INET, SOCK_DGRAM, 0);
@@ -118,7 +120,7 @@ int pad_wifi_init(const char *token_hex, const char *pad_ip)
     bind(sock, (struct sockaddr *) &any, sizeof(any));
 
     memset(&cur, 0, sizeof(cur));
-    memcpy(cur.magic, "AVP1", 4);
+    memcpy(cur.magic, "AVP2", 4);
     cur.lx = cur.ly = cur.rx = cur.ry = 128;
 
     sender_run = 1;
@@ -147,10 +149,10 @@ void pad_wifi_fini(void)
         /* leave the controller released on the Mac */
         pad_packet_t p;
         memset(&p, 0, sizeof(p));
-        memcpy(p.magic, "AVP1", 4);
+        memcpy(p.magic, "AVP2", 4);
         p.lx = p.ly = p.rx = p.ry = 128;
         p.touch = cur.touch & 0xC0;
-        if (found) {
+        if (found && (old_board || have_key)) {
             send_state(&p, 2);
         }
         close(sock);
@@ -162,12 +164,14 @@ void pad_wifi_rediscover(void)
 {
     found = 0;
     rejected = 0;
+    old_board = 0;
+    board_paired = 1;
     last_discovery_us = 0;
 }
 
 static void send_discovery(void)
 {
-    static const char probe[] = "AVPAD? 1\n";
+    static const char probe[] = "AVPAD? 2\n";
     struct sockaddr_in to;
     memset(&to, 0, sizeof(to));
     to.sin_family = AF_INET;
@@ -182,8 +186,13 @@ static void handle_message(char *buf, const struct sockaddr_in *from)
     char ip[32];
     inet_ntop(AF_INET, &from->sin_addr, ip, sizeof(ip));
 
-    int port = 0, off = 0;
-    if (sscanf(buf, "AVPAD! 1 %d %n", &port, &off) >= 1 && port > 0 && port < 65536) {
+    int version = 0, port = 0, paired = 1, off = 0;
+    if (sscanf(buf, "AVPAD! %d %d %n", &version, &port, &off) >= 2 && port > 0 && port < 65536) {
+        if (version >= 2) {
+            /* "AVPAD! 2 <port> <paired> <name>" */
+            int off2 = 0;
+            if (sscanf(buf + off, "%d %n", &paired, &off2) >= 1) off += off2;
+        }
         int changed = !found || pad_addr.sin_addr.s_addr != from->sin_addr.s_addr ||
                       pad_addr.sin_port != htons(port);
         memset(&pad_addr, 0, sizeof(pad_addr));
@@ -195,9 +204,12 @@ static void handle_message(char *buf, const struct sockaddr_in *from)
         snprintf(pad_ip_str, sizeof(pad_ip_str), "%s", ip);
         pthread_mutex_unlock(&state_lock);
         found = 1;
+        old_board = version < 2;
+        board_paired = paired;
         last_status_us = now_us();
-        if (changed) LOG("pad: adapter \"%s\" at %s:%d", pad_name, ip, port);
-    } else if (!strncmp(buf, "AVPAD+ 1", 8)) {
+        if (changed) LOG("pad: board \"%s\" at %s:%d (protocol %d%s)", pad_name, ip, port, version,
+                         old_board ? ", firmware to update" : paired ? "" : ", not paired yet");
+    } else if (!strncmp(buf, "AVPAD+ ", 7)) {
         const char *u = strstr(buf, "usb=");
         int usb = u ? atoi(u + 4) : 0;
         if (usb != usb_ok) LOG("pad: adapter USB %s", usb ? "connected to the Mac" : "not connected");
@@ -207,9 +219,11 @@ static void handle_message(char *buf, const struct sockaddr_in *from)
         const char *bi = strstr(buf, " in="), *bo = strstr(buf, " out=");
         board_in = bi ? atoi(bi + 4) : -1;
         board_out = bo ? atoi(bo + 5) : -1;
+        const char *pp = strstr(buf, "paired=");
+        if (pp) board_paired = atoi(pp + 7);
         rejected = 0;
         last_status_us = now_us();
-    } else if (!strncmp(buf, "AVPAD- 1", 8)) {
+    } else if (!strncmp(buf, "AVPAD- ", 7)) {
         if (!rejected) LOG("pad: the adapter is paired with another Vita");
         rejected = 1;
         last_status_us = now_us();
@@ -242,18 +256,49 @@ static void send_state(const pad_packet_t *st, int copies)
     presses_sent += __builtin_popcount(m & ~mask_prev);
     mask_prev = m;
 
-    pad_packet_t p = *st;
-    p.seq = ++seq;
-    memcpy(p.token, token, sizeof(token));
     /* a change is sent twice (same sequence number: the board keeps the
      * first that arrives), so one lost packet does not lose a press */
+    const void *data;
+    int size;
+    pad_packet_t p = *st;
+    pad_packet_v1_t old;
+    if (old_board) {
+        memset(&old, 0, sizeof(old));
+        memcpy(old.magic, "AVP1", 4);
+        old.seq = ++seq;
+        memcpy(old.token, key, sizeof(old.token));
+        old.buttons = st->buttons;
+        old.lx = st->lx; old.ly = st->ly; old.rx = st->rx; old.ry = st->ry;
+        old.touch = st->touch;
+        old.flags = st->flags;
+        data = &old;
+        size = sizeof(old);
+    } else {
+        memcpy(p.magic, "AVP2", 4);
+        p.seq = ++seq;
+        p.session = session;
+        memcpy(p.id, key_id, sizeof(key_id));
+        avsec_packet_sign(key, (uint8_t *) &p);
+        data = &p;
+        size = sizeof(p);
+    }
     for (int i = 0; i < copies; i++) {
-        if (sendto(sock, &p, sizeof(p), 0, (struct sockaddr *) &pad_addr, sizeof(pad_addr)) == (int) sizeof(p)) {
+        if (sendto(sock, data, size, 0, (struct sockaddr *) &pad_addr, sizeof(pad_addr)) == size) {
             packets_sent++;
         } else if (send_errors++ < 5) {
             LOG("pad: sendto failed (errno %d)", errno);
         }
     }
+}
+
+/* a new board learns this Vita's key (local network only, once: it keeps the first one) */
+static void send_key(void)
+{
+    char key_hex[AVSEC_KEY_LEN * 2 + 1], msg[64];
+    avsec_hex(key, sizeof(key), key_hex);
+    int n = snprintf(msg, sizeof(msg), "AVKEY 2 %s\n", key_hex);
+    sendto(sock, msg, n, 0, (struct sockaddr *) &pad_addr, sizeof(pad_addr));
+    LOG("pad: pairing the board with this Vita");
 }
 
 /* network side: discovery, status messages, and the input packets */
@@ -267,7 +312,11 @@ static void network_tick(uint64_t *last_send_us)
         last_discovery_us = now;
         send_discovery();
     }
-    if (!found) return;
+    if (!found || !have_key) return;
+    if (!old_board && !board_paired && now - last_key_us >= DISCOVERY_INTERVAL_US) {
+        last_key_us = now;
+        send_key();
+    }
 
     pthread_mutex_lock(&state_lock);
     pad_packet_t st = cur;
@@ -297,7 +346,7 @@ void pad_wifi_submit(uint32_t buttons, uint32_t sticks, uint8_t touch_buttons, i
 
     pad_packet_t p;
     memset(&p, 0, sizeof(p));
-    memcpy(p.magic, "AVP1", 4);
+    memcpy(p.magic, "AVP2", 4);
     p.buttons = active ? buttons : 0;
     p.lx = active ? (uint8_t) sticks : 128;
     p.ly = active ? (uint8_t) (sticks >> 8) : 128;
@@ -337,8 +386,13 @@ void pad_wifi_get_status(char *out, int out_len)
         snprintf(out, out_len, TR("Recherche de la carte VitaIControl...", "Looking for the VitaIControl board..."));
     } else if (now_us() - last_status_us > STATUS_TIMEOUT_US) {
         snprintf(out, out_len, TR("\"%s\" (%s) ne répond plus", "\"%s\" (%s) does not answer any more"), pad_name_c, pad_ip_c);
+    } else if (!have_key) {
+        snprintf(out, out_len, "%s", TR("Identifiant de la Vita invalide (token= dans config.txt)", "Invalid Vita identifier (token= in config.txt)"));
     } else if (rejected) {
         snprintf(out, out_len, TR("Carte associée à une autre Vita : maintiens BOOT 3 s sur la carte", "Board paired with another Vita: hold BOOT 3 s on the board"));
+    } else if (old_board && usb_ok) {
+        snprintf(out, out_len, TR("\"%s\" prête, mais son programme est ancien : mets-la à jour avec l'assistant", "\"%s\" ready, but its firmware is old: update it with the installer"),
+                 pad_name_c);
     } else if (!usb_ok) {
         snprintf(out, out_len, TR("\"%s\" trouvée : branche-la en USB ou appaire-la en Bluetooth", "\"%s\" found: plug it in by USB or pair it over Bluetooth"), pad_name_c);
     } else {

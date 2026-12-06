@@ -27,16 +27,21 @@
  *   USB Mode        : USB-OTG (TinyUSB)
  *   USB CDC On Boot : Disabled
  *
- * Network protocol: the AirVita one, unchanged (little endian):
- *   discovery, Vita -> broadcast:47821  "AVPAD? 1\n"
- *             board -> Vita             "AVPAD! 1 <data port> <name>\n"
- *   input,     Vita -> board:47820      pad_packet_t below
- *   status,    board -> Vita (1 per s)  "AVPAD+ 1 usb=<0|1> paired=<0|1> gap=<ms> in=<n> out=<n>\n"
+ * Network protocol: AirVita's version 2, signed packets (avsec.h, little endian):
+ *   discovery, Vita -> broadcast:47821  "AVPAD? 2\n"
+ *             board -> Vita             "AVPAD! 2 <data port> <paired 0|1> <name>\n"
+ *   pairing,   Vita -> board:47820      "AVKEY 2 <key, 32 hex>\n" (only while not paired)
+ *   input,     Vita -> board:47820      avsec_pad_packet_t ("AVP2", 40 bytes, HMAC)
+ *   status,    board -> Vita (1 per s)  "AVPAD+ 2 usb=<0|1> paired=<0|1> gap=<ms> in=<n> out=<n>\n"
+ *              (usb: a host sees the controller, over USB or Bluetooth)
  *              (in / out: presses received from the Vita / sent to the host)
  *              (gap: longest wait between two packets of the Vita over the
  *              last 5 to 10 s; the VitaIControl app shows it)
- *                                    or "AVPAD- 1 other-vita\n"
- * The first Vita heard is remembered (its token, in flash).
+ *                                    or "AVPAD- 2 other-vita\n"
+ * The first Vita key received is remembered (in flash, where the version 1
+ * firmware kept the Vita's token: a board already paired stays paired); every
+ * packet must then carry that Vita's id and signature. AirVita (pad=wifi) and
+ * its Moonlight plugin talk to the board the same way.
  *   BOOT held 3 s : forget the Vita
  *   BOOT held 10 s: forget the Vita and the Bluetooth devices, restart
  *
@@ -55,6 +60,7 @@
 
 #include "config.h"
 #include "vic_controls.h"   /* struct Controls */
+#include "avsec.h"          /* AirVita's signed packets (protocol 2) */
 
 #if ARDUINO_USB_MODE
 #error "Outils > USB Mode : choisir « USB-OTG (TinyUSB) »"
@@ -63,7 +69,7 @@
 #warning "Outils > USB CDC On Boot : choisir « Disabled » pour que l'hôte ne voie que la manette"
 #endif
 
-#define FIRMWARE_VERSION "1.0"
+#define FIRMWARE_VERSION "1.1"
 
 /* ------------------------------------------------------------------ */
 /* settings: "vicfg" sector written by the installer                   */
@@ -311,16 +317,9 @@ static const struct { uint8_t id; uint8_t size; } ds5_feature_sizes[] = {
 /* packet from the Vita                                                */
 /* ------------------------------------------------------------------ */
 
-typedef struct __attribute__((packed)) {
-    char magic[4];        /* "AVP1" */
-    uint32_t seq;
-    uint8_t token[16];    /* identifies the Vita */
-    uint32_t buttons;     /* SceCtrl buttons */
-    uint8_t lx, ly, rx, ry;
-    uint8_t touch;        /* VITA_NS_TOUCH_* (rear pad zones, HOME/CAPTURE, swap options) */
-    uint8_t flags;        /* bit 0: the sender is in the foreground */
-    uint16_t reserved;
-} pad_packet_t;
+/* "AVP2": buttons (SceCtrl), sticks, touch (rear pad zones, HOME/CAPTURE,
+ * swap options), flags (bit 0: the sender is in the foreground), signed */
+typedef avsec_pad_packet_t pad_packet_t;
 
 /* SceCtrl */
 enum {
@@ -345,8 +344,9 @@ static uint8_t controller_mac[6];
 static pad_packet_t state;            /* last accepted packet */
 static bool have_state;
 static uint32_t last_packet_ms;
-static uint32_t last_seq;
-static uint8_t paired_token[16];
+static uint8_t paired_key[AVSEC_KEY_LEN];   /* the paired Vita's key */
+static uint8_t paired_id[AVSEC_ID_LEN];
+static avsec_replay_t replay;
 static bool paired;
 static IPAddress vita_ip;
 static uint16_t vita_port;
@@ -924,45 +924,66 @@ static void handle_discovery()
         int n = discovery_udp.read((uint8_t *) buf, sizeof(buf) - 1);
         if (n <= 0) continue;
         buf[n] = 0;
-        if (strncmp(buf, "AVPAD? 1", 8)) continue;
+        if (strncmp(buf, "AVPAD? ", 7)) continue;
         char reply[96];
-        snprintf(reply, sizeof(reply), "AVPAD! 1 %d %s\n", PAD_DATA_PORT, cfg.name);
+        snprintf(reply, sizeof(reply), "AVPAD! 2 %d %d %s\n", PAD_DATA_PORT, paired ? 1 : 0, cfg.name);
         /* answer from the data socket: the Vita then knows where to send */
         send_text(discovery_udp.remoteIP(), discovery_udp.remotePort(), reply);
         Serial.printf("discovery from %s\n", discovery_udp.remoteIP().toString().c_str());
     }
 }
 
+/* "AVKEY 2 <32 hex>": a Vita gives its key to a board not paired yet */
+static void handle_key(const char *text, int n)
+{
+    uint8_t key[AVSEC_KEY_LEN];
+    if (n < 8 + AVSEC_KEY_LEN * 2 || strncmp(text, "AVKEY 2 ", 8) || avsec_unhex(text + 8, key, sizeof(key))) {
+        packets_rejected++;
+        return;
+    }
+    if (paired) {
+        if (!avsec_equal(key, paired_key, sizeof(key)))
+            send_text(data_udp.remoteIP(), data_udp.remotePort(), "AVPAD- 2 other-vita\n");
+        return;
+    }
+    memcpy(paired_key, key, sizeof(key));
+    avsec_id(paired_key, paired_id);
+    memset(&replay, 0, sizeof(replay));
+    prefs.putBytes("token", paired_key, sizeof(paired_key));
+    paired = true;
+    Serial.printf("paired with the Vita at %s\n", data_udp.remoteIP().toString().c_str());
+}
+
 static void handle_data()
 {
     int size;
     while ((size = data_udp.parsePacket()) > 0) {
+        uint8_t buf[80];
+        int n = data_udp.read(buf, sizeof(buf) - 1);
+        if (n <= 0) continue;
+        buf[n] = 0;
+        if (n >= 8 && !memcmp(buf, "AVKEY ", 6)) {
+            handle_key((const char *) buf, n);
+            continue;
+        }
         pad_packet_t p;
-        int n = data_udp.read((uint8_t *) &p, sizeof(p));
-        if (n != (int) sizeof(p) || memcmp(p.magic, "AVP1", 4)) {
+        if (n != (int) sizeof(p) || memcmp(buf, "AVP2", 4)) {
             packets_rejected++;
             continue;
         }
-        if (!paired) {
-            /* first Vita heard: remember it */
-            memcpy(paired_token, p.token, 16);
-            prefs.putBytes("token", paired_token, 16);
-            paired = true;
-            Serial.printf("paired with the Vita at %s\n", data_udp.remoteIP().toString().c_str());
-        } else if (memcmp(paired_token, p.token, 16)) {
+        memcpy(&p, buf, sizeof(p));
+        if (!paired || !avsec_equal(p.id, paired_id, sizeof(paired_id)) || !avsec_packet_check(paired_key, buf)) {
             packets_rejected++;
             uint32_t now = millis();
-            if (now - last_rejected_status_ms > 1000) {
+            if (paired && now - last_rejected_status_ms > 1000) {
                 last_rejected_status_ms = now;
-                send_text(data_udp.remoteIP(), data_udp.remotePort(), "AVPAD- 1 other-vita\n");
+                send_text(data_udp.remoteIP(), data_udp.remotePort(), "AVPAD- 2 other-vita\n");
             }
             continue;
         }
-        /* drop late packets; accept a restart of the sequence after a pause */
+        /* a replayed or late packet (or the second copy of a change) is dropped */
+        if (!avsec_replay_accept(&replay, p.session, p.seq)) continue;
         uint32_t now = millis();
-        bool fresh = !have_state || now - last_packet_ms > PAD_FAILSAFE_MS ||
-                     (int32_t) (p.seq - last_seq) > 0;
-        if (!fresh) continue;
         if (have_state && now - last_packet_ms > window_gap) window_gap = now - last_packet_ms;
         if (have_state && now - last_packet_ms > 100) {
             uint32_t gap = now - last_packet_ms;
@@ -980,7 +1001,6 @@ static void handle_data()
             held_mask |= m & ~mask_in_prev;
             mask_in_prev = m;
         }
-        last_seq = p.seq;
         last_packet_ms = now;
         vita_ip = data_udp.remoteIP();
         vita_port = data_udp.remotePort();
@@ -1041,7 +1061,8 @@ void setup()
     for (int i = 0; i < 6; i++) controller_mac[i] = (uint8_t) (chip >> (8 * i));
 
     prefs.begin("vitaicontrol", false);
-    paired = prefs.getBytes("token", paired_token, 16) == 16;
+    paired = prefs.getBytes("token", paired_key, sizeof(paired_key)) == sizeof(paired_key);
+    if (paired) avsec_id(paired_key, paired_id);
 
     /* wired: a DualShock 4 (CUH-ZCT2) as seen by the Mac, iPad or iPhone */
     USB.VID(0x054C);
@@ -1166,7 +1187,7 @@ void loop()
             window_start_ms = now;
         }
         char text[112];
-        snprintf(text, sizeof(text), "AVPAD+ 1 usb=%d paired=%d gap=%u in=%u out=%u\n", host ? 1 : 0, paired ? 1 : 0,
+        snprintf(text, sizeof(text), "AVPAD+ 2 usb=%d paired=%d gap=%u in=%u out=%u\n", host ? 1 : 0, paired ? 1 : 0,
                  (unsigned) (window_gap > prev_window_gap ? window_gap : prev_window_gap),
                  (unsigned) presses_in, (unsigned) presses_out);
         send_text(vita_ip, vita_port, text);
@@ -1212,6 +1233,7 @@ void loop()
             prefs.remove("token");
             paired = false;
             have_state = false;
+            memset(&replay, 0, sizeof(replay));
             Serial.println("paired Vita forgotten");
         }
         if (held > 10000) {
