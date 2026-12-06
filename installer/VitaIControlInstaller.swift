@@ -1291,7 +1291,10 @@ final class InstallerModel: ObservableObject {
             self.busyText = L("Réglages de l'application...", "App settings...")
             let current = await ftp.download(VitaConfig.appPath).map { String(decoding: $0, as: UTF8.self) } ?? ""
             var values = ["lang": Lang.shared.code]
-            values["pad_ip"] = self.boardAddressForVita ?? (VitaConfig.value("pad_ip", in: current) ?? "")
+            // the board's address, or empty: the app then looks for the board by
+            // itself (an address kept from before, e.g. 192.168.4.1 of the access
+            // point mode, would make it look in the wrong place)
+            values["pad_ip"] = self.boardAddressForVita ?? ""
             if VitaConfig.value("token", in: current) == nil,
                let token = airVitaText.flatMap({ VitaConfig.value("agent_token", in: $0) }), token.count == 32 {
                 values["token"] = token
@@ -1304,7 +1307,7 @@ final class InstallerModel: ObservableObject {
             // 3. optionally AirVita: Wi-Fi controller
             if self.alsoAirVita, let text = airVitaText {
                 var av = ["pad": "wifi"]
-                if let ip = self.boardAddressForVita { av["pad_ip"] = ip }
+                av["pad_ip"] = self.boardAddressForVita ?? ""
                 try await ftp.uploadData(Data(VitaConfig.update(text, with: av).utf8), name: "config.txt", to: "ux0:/data/AirVita")
                 self.say(L("AirVita réglé : manette Wi-Fi", "AirVita set: Wi-Fi controller"))
             }
