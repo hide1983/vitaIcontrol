@@ -339,6 +339,11 @@ namespace VitaIControl
             t.HandleCreated += (s, e) => SendMessage(t.Handle, 0x1501 /* EM_SETCUEBANNER */, (IntPtr)1, text);
         }
 
+        static void Cue(ComboBox c, string text)
+        {
+            c.HandleCreated += (s, e) => SendMessage(c.Handle, 0x1703 /* CB_SETCUEBANNER */, IntPtr.Zero, text);
+        }
+
         CheckBox Check(string fr, string en, bool value, Action<bool> changed, bool enabled = true, bool small = false)
         {
             var c = new CheckBox { Text = L(fr, en), Checked = value, AutoSize = true, Enabled = enabled, Font = small ? Theme.Small : Theme.Body };
@@ -385,19 +390,27 @@ namespace VitaIControl
             var b = NewBox("1. Brancher la carte au PC", "1. Plug the board into the PC");
             Para(b, "**ESP32 classique** : sa prise USB, c'est tout. **ESP32-S3 à deux prises** (DevKitC) : la prise **UART** (ou COM). **ESP32-S3 à une seule prise** (S3-Zero, Mini, XIAO…) : maintiens **BOOT** en la branchant, puis relâche.",
                     "**Classic ESP32**: its USB port, that's all. **Two-port ESP32-S3** (DevKitC): the **UART** (or COM) port. **Single-port ESP32-S3** (S3-Zero, Mini, XIAO…): hold **BOOT** while plugging it in, then release.");
-            var ports = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 380 };
-            if (model.Ports.Count == 0) ports.Items.Add(L("aucune carte trouvée", "no board found"));
+            /* a list of the ports found, and a port can also be typed (COM7): Windows
+             * does not always list a board, Wine never lists the Mac's /dev/cu.* */
+            var ports = new ComboBox { DropDownStyle = ComboBoxStyle.DropDown, Width = 380 };
             foreach (var p in model.Ports) ports.Items.Add(p);
             int sel = model.Ports.FindIndex(p => p.Name == model.Port);
-            ports.SelectedIndex = sel >= 0 ? sel : 0;
-            ports.SelectedIndexChanged += (s, e) => { if (ports.SelectedItem is SerialPortInfo p) model.Port = p.Name; };
+            if (sel >= 0) ports.SelectedIndex = sel;
+            else ports.Text = model.Port;
+            if (model.Ports.Count == 0) Cue(ports, L("aucune carte trouvée : tape le port (COM3...)", "no board found: type the port (COM3...)"));
+            ports.TextChanged += (s, e) =>
+            {
+                string t = ports.Text.Trim();
+                int sp = t.IndexOf(' ');
+                model.Port = (sp > 0 ? t.Substring(0, sp) : t).ToUpperInvariant();
+            };
             Row(b, Lbl(L("Port :", "Port:")), ports, Btn("Actualiser", "Refresh", () => { model.RefreshPorts(); BuildPage(); }));
             Caption(b, "Aucun port ? Les cartes à puce CH340 ou CP2102 demandent parfois un pilote (Windows Update le propose souvent, sinon le site du fabricant de la puce). Essaie aussi un autre câble.",
                        "No port? Boards with a CH340 or CP2102 chip sometimes need a driver (Windows Update often offers it, otherwise the chip maker's website). Also try another cable.");
 
             b = NewBox("2. Reconnaître la carte", "2. Recognize the board");
             bool known = model.Chip == Chip.Esp32s3 || model.Chip == Chip.Esp32;
-            Row(b, Btn("Détecter la carte", "Detect the board", model.DetectChip, model.Port != "", true),
+            Row(b, Btn("Détecter la carte", "Detect the board", model.DetectChip, true, true),
                    Lbl((known ? "✔ " : "? ") + model.Chip.Title(), known ? Theme.Ok : Theme.Secondary, Theme.Bold));
             if (model.ChipDetails != "") Caption(b, model.ChipDetails, model.ChipDetails);
             Para(b, model.Chip.Summary(), model.Chip.Summary());
