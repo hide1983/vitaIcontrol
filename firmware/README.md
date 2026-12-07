@@ -8,7 +8,7 @@
 | [`vitaicontrol_esp32/`](vitaicontrol_esp32) | classic ESP32 | ESP-IDF **6.1** | wireless PS4 controller (classic Bluetooth HID device, Device ID record) |
 | [`prebuilt/`](prebuilt) | ESP32-S3 | — | `vitaicontrol_s3.bin`, merged image from 0x0 (fallback of `make_release.sh`) |
 
-Both firmwares share: the AirVita Wi-Fi protocol (UDP 47820/47821), the `vicfg` settings sector at 0x290000, the same 4 MB partition table, the status line `AVPAD-STATUS` on the serial port (115200 bauds) and the BOOT button (3 s: forget the Vita, 10 s: forget the Bluetooth devices). See the [main README](../README.md#how-it-works) for the formats.
+Both firmwares share: the AirVita Wi-Fi protocol, version 2 with signed packets (UDP 47820/47821, `avsec.c`), the `vicfg` settings sector at 0x290000, the same 4 MB partition table, the status line `AVPAD-STATUS` on the serial port (115200 bauds) and the BOOT button (3 s: forget the Vita, 10 s: forget the Bluetooth devices). See the [main README](../README.md#how-it-works) for the formats.
 
 The easy way is the Mac installer. By hand:
 

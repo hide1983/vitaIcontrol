@@ -19,7 +19,7 @@ Le projet contient trois parties :
 - **Les programmes des cartes** : ESP32-S3 (filaire + Bluetooth LE) et ESP32 classique (Bluetooth classique).
 - **VitaIControl pour PS Vita** : une application simple qui se connecte au Wi-Fi et fait de la Vita une manette.
 
-Il reprend la partie manette d'[AirVita](https://github.com/hide1983/air-vita) (même protocole : AirVita en `pad=wifi` fonctionne aussi avec ces cartes), sans la recopie d'écran.
+Il reprend la partie manette d'[AirVita](https://github.com/hide1983/air-vita) (même protocole, version 2 aux paquets signés : AirVita 1.06+ en `pad=wifi` et son plugin Moonlight pilotent aussi ces cartes), sans la recopie d'écran.
 
 ## Sommaire
 
@@ -198,16 +198,17 @@ Programmer une carte à la main (sans l'assistant) : voir [firmware/README.fr.md
 | [`firmware/`](firmware/README.fr.md) | programmes des cartes : `vitaicontrol_s3/` (Arduino), `vitaicontrol_esp32/` (ESP-IDF), `prebuilt/` |
 | [`vita/`](vita/README.fr.md) | l'application PS Vita (VitaSDK) |
 
-### Protocole Vita → carte (celui d'AirVita)
+### Protocole Vita → carte (celui d'AirVita, version 2)
 
 | Message | Sens | Contenu |
 |---|---|---|
-| recherche | Vita → diffusion UDP 47821 | `AVPAD? 1\n` |
-| réponse | carte → Vita | `AVPAD! 1 <port> <nom>\n` |
-| touches | Vita → carte UDP 47820 | paquet de 36 octets `AVP1` (n° de séquence, identité de la Vita, touches SceCtrl, sticks, zones tactiles, drapeaux), 100 par seconde et à chaque changement |
-| état | carte → Vita, 1 par seconde | `AVPAD+ 1 usb=<0/1> paired=<0/1> gap=<ms> in=<n> out=<n>\n` (usb = un appareil voit la manette ; gap = plus longue attente entre deux paquets sur les 5–10 dernières secondes ; in / out = appuis reçus de la Vita / envoyés à l'appareil, affichés par l'application Vita — toucher la carte d'état pour remettre à zéro) ou `AVPAD- 1 other-vita\n` |
+| recherche | Vita → diffusion UDP 47821 | `AVPAD? 2\n` |
+| réponse | carte → Vita | `AVPAD! 2 <port> <associée 0/1> <nom>\n` |
+| association | Vita → carte UDP 47820 | `AVKEY 2 <clé, 32 hexa>\n`, seulement à une carte qui répond associée=0 |
+| touches | Vita → carte UDP 47820 | paquet de 40 octets `AVP2` (n° de séquence, identifiant de la Vita, session, touches SceCtrl, sticks, zones tactiles, drapeaux, signature HMAC-SHA256), 100 par seconde et à chaque changement |
+| état | carte → Vita, 1 par seconde | `AVPAD+ 2 usb=<0/1> paired=<0/1> gap=<ms> in=<n> out=<n>\n` (usb = un appareil voit la manette ; gap = plus longue attente entre deux paquets sur les 5–10 dernières secondes ; in / out = appuis reçus de la Vita / envoyés à l'appareil, affichés par l'application Vita — toucher la carte d'état pour remettre à zéro) ou `AVPAD- 2 other-vita\n` |
 
-La carte retient la première Vita (son identité, en mémoire flash) et relâche toutes les touches après 900 ms sans paquet.
+La carte retient la clé de la première Vita (en mémoire flash) et n'accepte ensuite que les paquets signés avec elle ; les paquets rejoués sont écartés (session + n° de séquence). Elle relâche toutes les touches après 900 ms sans paquet. Le code de signature (`avsec.c`) est celui d'AirVita, le même dans les deux programmes et l'application Vita. L'application Vita pilote encore une carte pas encore mise à jour (protocole 1, sans signature) et demande de la mettre à jour.
 
 ### Secteur de réglages `vicfg` (0x290000, commun aux deux cartes)
 

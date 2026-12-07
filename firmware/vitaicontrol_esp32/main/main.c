@@ -16,7 +16,8 @@
  * are written by the VitaIControl installer in the "vicfg" sector
  * (partitions.csv, 0x290000, same layout as the ESP32-S3 firmware).
  *
- * Network protocol: AirVita's, unchanged (see the ESP32-S3 firmware).
+ * Network protocol: AirVita's version 2, signed packets (avsec.h; details in
+ * the ESP32-S3 firmware). The first Vita key received is remembered.
  *   BOOT held 3 s : forget the Vita
  *   BOOT held 10 s: forget the Vita and the Bluetooth hosts, restart
  *
@@ -38,6 +39,7 @@
 #include "esp_partition.h"
 #include "esp_flash.h"
 #include "nvs_flash.h"
+#include "avsec.h"   /* AirVita's signed packets (protocol 2) */
 #include "nvs.h"
 #include "driver/gpio.h"
 #include "lwip/sockets.h"
@@ -232,16 +234,8 @@ static int ap_clients(void)
 /* the Vita                                                            */
 /* ------------------------------------------------------------------ */
 
-typedef struct __attribute__((packed)) {
-    char magic[4];        /* "AVP1" */
-    uint32_t seq;
-    uint8_t token[16];
-    uint32_t buttons;
-    uint8_t lx, ly, rx, ry;
-    uint8_t touch;
-    uint8_t flags;        /* bit 0: the sender is in the foreground */
-    uint16_t reserved;
-} pad_packet_t;
+/* "AVP2": buttons (SceCtrl), sticks, touch, flags (bit 0: the sender is in the foreground), signed */
+typedef avsec_pad_packet_t pad_packet_t;
 
 enum {
     VITA_SELECT = 0x0001, VITA_L3 = 0x0002, VITA_R3 = 0x0004, VITA_START = 0x0008,
@@ -257,8 +251,10 @@ enum {
 static int data_sock = -1, discovery_sock = -1;
 static pad_packet_t state;
 static bool have_state;
-static uint32_t last_packet_ms, last_seq;
-static uint8_t paired_token[16];
+static uint32_t last_packet_ms;
+static uint8_t paired_key[AVSEC_KEY_LEN];   /* the paired Vita's key */
+static uint8_t paired_id[AVSEC_ID_LEN];
+static avsec_replay_t replay;
 static bool paired;
 static nvs_handle_t prefs;
 static struct sockaddr_in vita_addr;
@@ -312,43 +308,65 @@ static void handle_discovery(void)
     while ((n = recvfrom(discovery_sock, buf, sizeof(buf) - 1, 0, (struct sockaddr *) &from, &len)) > 0) {
         buf[n] = 0;
         len = sizeof(from);
-        if (strncmp(buf, "AVPAD? 1", 8)) continue;
+        if (strncmp(buf, "AVPAD? ", 7)) continue;
         char reply[96];
-        snprintf(reply, sizeof(reply), "AVPAD! 1 %d %s\n", PAD_DATA_PORT, cfg.name);
+        snprintf(reply, sizeof(reply), "AVPAD! 2 %d %d %s\n", PAD_DATA_PORT, paired ? 1 : 0, cfg.name);
         send_text(&from, reply);   /* from the data socket: the Vita then knows where to send */
         ESP_LOGI(TAG, "discovery from %s", inet_ntoa(from.sin_addr));
     }
 }
 
+/* "AVKEY 2 <32 hex>": a Vita gives its key to a board not paired yet */
+static void handle_key(const char *text, int n, const struct sockaddr_in *from)
+{
+    uint8_t key[AVSEC_KEY_LEN];
+    if (n < 8 + AVSEC_KEY_LEN * 2 || strncmp(text, "AVKEY 2 ", 8) || avsec_unhex(text + 8, key, sizeof(key))) {
+        packets_rejected++;
+        return;
+    }
+    if (paired) {
+        if (!avsec_equal(key, paired_key, sizeof(key))) send_text(from, "AVPAD- 2 other-vita\n");
+        return;
+    }
+    memcpy(paired_key, key, sizeof(key));
+    avsec_id(paired_key, paired_id);
+    memset(&replay, 0, sizeof(replay));
+    nvs_set_blob(prefs, "token", paired_key, sizeof(paired_key));
+    nvs_commit(prefs);
+    paired = true;
+    ESP_LOGI(TAG, "paired with the Vita at %s", inet_ntoa(from->sin_addr));
+}
+
 static void handle_data(void)
 {
-    pad_packet_t p;
+    uint8_t buf[80];
     struct sockaddr_in from;
     socklen_t len = sizeof(from);
     int n;
-    while ((n = recvfrom(data_sock, &p, sizeof(p), 0, (struct sockaddr *) &from, &len)) > 0) {
+    while ((n = recvfrom(data_sock, buf, sizeof(buf) - 1, 0, (struct sockaddr *) &from, &len)) > 0) {
         len = sizeof(from);
-        if (n != (int) sizeof(p) || memcmp(p.magic, "AVP1", 4)) {
+        buf[n] = 0;
+        if (n >= 8 && !memcmp(buf, "AVKEY ", 6)) {
+            handle_key((const char *) buf, n, &from);
+            continue;
+        }
+        pad_packet_t p;
+        if (n != (int) sizeof(p) || memcmp(buf, "AVP2", 4)) {
             packets_rejected++;
             continue;
         }
+        memcpy(&p, buf, sizeof(p));
         uint32_t now = now_ms();
-        if (!paired) {
-            memcpy(paired_token, p.token, 16);
-            nvs_set_blob(prefs, "token", paired_token, 16);
-            nvs_commit(prefs);
-            paired = true;
-            ESP_LOGI(TAG, "paired with the Vita at %s", inet_ntoa(from.sin_addr));
-        } else if (memcmp(paired_token, p.token, 16)) {
+        if (!paired || !avsec_equal(p.id, paired_id, sizeof(paired_id)) || !avsec_packet_check(paired_key, buf)) {
             packets_rejected++;
-            if (now - last_rejected_status_ms > 1000) {
+            if (paired && now - last_rejected_status_ms > 1000) {
                 last_rejected_status_ms = now;
-                send_text(&from, "AVPAD- 1 other-vita\n");
+                send_text(&from, "AVPAD- 2 other-vita\n");
             }
             continue;
         }
-        bool fresh = !have_state || now - last_packet_ms > PAD_FAILSAFE_MS || (int32_t) (p.seq - last_seq) > 0;
-        if (!fresh) continue;
+        /* a replayed or late packet (or the second copy of a change) is dropped */
+        if (!avsec_replay_accept(&replay, p.session, p.seq)) continue;
         if (have_state && now - last_packet_ms > window_gap) window_gap = now - last_packet_ms;
         if (have_state && now - last_packet_ms > 100) {
             uint32_t gap = now - last_packet_ms;
@@ -364,7 +382,6 @@ static void handle_data(void)
             presses_in += __builtin_popcount(m & ~mask_in_prev);
             mask_in_prev = m;
         }
-        last_seq = p.seq;
         last_packet_ms = now;
         vita_addr = from;
         packets_ok++;
@@ -421,8 +438,9 @@ void app_main(void)
     load_settings();
 
     nvs_open("vitaicontrol", NVS_READWRITE, &prefs);
-    size_t token_len = sizeof(paired_token);
-    paired = nvs_get_blob(prefs, "token", paired_token, &token_len) == ESP_OK && token_len == 16;
+    size_t token_len = sizeof(paired_key);
+    paired = nvs_get_blob(prefs, "token", paired_key, &token_len) == ESP_OK && token_len == sizeof(paired_key);
+    if (paired) avsec_id(paired_key, paired_id);
 
 #if LED_GPIO >= 0
     gpio_reset_pin(LED_GPIO);
@@ -501,7 +519,7 @@ void app_main(void)
                 window_start_ms = now;
             }
             char text[112];
-            snprintf(text, sizeof(text), "AVPAD+ 1 usb=%d paired=%d gap=%" PRIu32 " in=%" PRIu32 " out=%" PRIu32 "\n",
+            snprintf(text, sizeof(text), "AVPAD+ 2 usb=%d paired=%d gap=%" PRIu32 " in=%" PRIu32 " out=%" PRIu32 "\n",
                      host ? 1 : 0, paired ? 1 : 0, window_gap > prev_window_gap ? window_gap : prev_window_gap,
                      presses_in, presses_out);
             send_text(&vita_addr, text);
@@ -540,6 +558,7 @@ void app_main(void)
                 nvs_erase_key(prefs, "token");
                 nvs_commit(prefs);
                 paired = false;
+                memset(&replay, 0, sizeof(replay));
                 have_state = false;
                 ESP_LOGI(TAG, "paired Vita forgotten");
             }

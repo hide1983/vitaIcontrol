@@ -7,7 +7,7 @@
  * partitions.csv) : ces valeurs ne servent que tant qu'il n'a rien écrit.
  */
 
-#define FIRMWARE_VERSION "1.0"
+#define FIRMWARE_VERSION "1.1"
 
 /* Sans réglages de l'installeur, la carte crée son propre Wi-Fi :
  * « VitaIControl-XXXX » (XXXX = fin de l'adresse de la carte), mot de passe : */

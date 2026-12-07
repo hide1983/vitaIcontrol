@@ -8,7 +8,7 @@
 | [`vitaicontrol_esp32/`](vitaicontrol_esp32) | ESP32 classique | ESP-IDF **6.1** | manette PS4 sans fil (Bluetooth classique « HID device », enregistrement Device ID) |
 | [`prebuilt/`](prebuilt) | ESP32-S3 | — | `vitaicontrol_s3.bin`, image complète depuis 0x0 (repli de `make_release.sh`) |
 
-Points communs : le protocole Wi-Fi d'AirVita (UDP 47820/47821), le secteur de réglages `vicfg` à 0x290000, la même table de partitions de 4 Mo, la ligne d'état `AVPAD-STATUS` sur le port série (115200 bauds) et le bouton BOOT (3 s : oublier la Vita, 10 s : oublier les appareils Bluetooth). Formats : voir le [README principal](../README.fr.md#fonctionnement-technique).
+Points communs : le protocole Wi-Fi d'AirVita, version 2 aux paquets signés (UDP 47820/47821, `avsec.c`), le secteur de réglages `vicfg` à 0x290000, la même table de partitions de 4 Mo, la ligne d'état `AVPAD-STATUS` sur le port série (115200 bauds) et le bouton BOOT (3 s : oublier la Vita, 10 s : oublier les appareils Bluetooth). Formats : voir le [README principal](../README.fr.md#fonctionnement-technique).
 
 Le plus simple est l'assistant Mac. À la main :
 

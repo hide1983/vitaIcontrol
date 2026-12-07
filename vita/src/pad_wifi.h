@@ -8,9 +8,13 @@
  *
  * The buttons go to the VitaIControl board (or the AirVita Pad adapter), which
  * presents itself to the Mac, iPad or iPhone as a game controller.
- *   discovery : broadcast "AVPAD? 1" to UDP 47821, answer "AVPAD! 1 <port> <name>"
- *   input     : 36-byte packets to UDP 47820, 100 per second and at once on a change
- *   status    : "AVPAD+ 1 usb=<0|1> paired=<0|1>" or "AVPAD- 1 other-vita"
+ * Protocol version 2 (AirVita's, signed packets, avsec.h):
+ *   discovery : broadcast "AVPAD? 2" to UDP 47821, answer "AVPAD! 2 <port> <paired> <name>"
+ *   pairing   : "AVKEY 2 <key>" to a board that says paired=0 (local network)
+ *   input     : 40-byte signed packets to UDP 47820, 100 per second and at once on a change
+ *   status    : "AVPAD+ 2 usb=<0|1> paired=<0|1> gap= in= out=" or "AVPAD- 2 other-vita"
+ * A board that answers "AVPAD! 1" (firmware not updated) gets the old 36-byte
+ * unsigned packets, and the status asks to update it.
  * The main loop gives the state (pad_wifi_submit); a sender thread does the
  * network side, so a held button stays held when the main loop pauses.
  */
