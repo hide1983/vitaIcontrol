@@ -17,7 +17,7 @@ include("$ENV{VITASDK}/share/vita.cmake" REQUIRED)
 
 set(VITA_APP_NAME "VitaIControl")
 set(VITA_TITLEID  "VICT00001")
-set(VITA_VERSION  "01.10")
+set(VITA_VERSION  "01.20")
 
 add_executable(${PROJECT_NAME}
   src/main.c
