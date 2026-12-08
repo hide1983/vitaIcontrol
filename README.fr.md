@@ -13,6 +13,8 @@ PS Vita ──Wi-Fi──► carte ESP32 ───┼── Bluetooth LE ──�
                                                                      * expérimental
 ```
 
+**Pas de carte ?** Le Mac peut lui-même servir de manette pour ses jeux : une **manette PS4 virtuelle** (autorisation *Virtual HID* d'Apple, le programme `AirVita Pad.app` d'AirVita). Voir [Sans carte : la manette virtuelle du Mac](#sans-carte--la-manette-virtuelle-du-mac).
+
 Le projet contient trois parties :
 
 - **VitaIControl pour Mac** : un assistant qui fait tout : il programme la carte (programme + réglages Wi-Fi et Bluetooth) et installe l'application sur la Vita, sans Arduino, sans Terminal, sans client FTP.
@@ -29,6 +31,7 @@ Il reprend la partie manette d'[AirVita](https://github.com/hide1983/air-vita) (
 - [Wi-Fi : deux modes](#wi-fi--deux-modes)
 - [Bluetooth](#bluetooth)
 - [L'assistant Mac](#lassistant-mac)
+- [Sans carte : la manette virtuelle du Mac](#sans-carte--la-manette-virtuelle-du-mac)
 - [L'application PS Vita](#lapplication-ps-vita)
 - [Correspondance des touches](#correspondance-des-touches)
 - [Voyants et bouton BOOT](#voyants-et-bouton-boot)
@@ -81,6 +84,7 @@ Sans réglages de l'assistant, la carte crée le point d'accès `VitaIControl-XX
 
 | Étape | Rôle |
 |---|---|
+| **Bienvenue** | avec une carte ESP32, ou **sans carte** (manette virtuelle du Mac : les étapes deviennent *Manette virtuelle*, *PS Vita*, *Jouer*) |
 | **Carte** | choisir le port, **Détecter la carte** (esptool reconnaît ESP32-S3 / ESP32 classique) |
 | **Bluetooth** | activer ou non ; type de manette (ESP32-S3) ; nom (vide = celui d'une vraie manette) ; oublier les appairages |
 | **Wi-Fi** | rejoindre un réseau (liste des réseaux, mot de passe repris du trousseau du Mac) ou point d'accès (nom, mot de passe, canal) |
@@ -91,6 +95,16 @@ Sans réglages de l'assistant, la carte crée le point d'accès `VitaIControl-XX
 Les appairages (Vita et appareils Bluetooth) **survivent à une reprogrammation** : l'assistant n'écrit pas dans la zone NVS (0x9000–0xE000), sauf si « oublier les appairages » est coché.
 
 **Premier lancement** (application non signée par un développeur Apple) : macOS 15+ → Réglages Système > Confidentialité et sécurité > **Ouvrir quand même** ; macOS 13–14 → clic droit sur l'application > **Ouvrir**.
+
+## Sans carte : la manette virtuelle du Mac
+
+Comme dans AirVita 1.09, le Mac peut créer lui-même une **manette PS4 virtuelle**, alimentée par la Vita en Wi-Fi avec le même protocole signé que les cartes. Ses jeux voient une vraie manette ; aucun matériel, rien à programmer.
+
+- **Le programme** : `AirVita Pad.app` d'[AirVita](https://github.com/hide1983/air-vita), signé par son auteur avec l'autorisation **Virtual HID** d'Apple (`com.apple.developer.hid.virtual.device`) : il marche avec la sécurité du Mac (SIP) activée. `make_release.sh` le reprend de la dernière version d'AirVita (impossible de le recompiler sans ce profil Developer ID) ; il est dans `VitaIControl.app/Contents/Helpers/`.
+- **L'assistant** (choisir « Sans carte » sur la page Bienvenue) : l'étape *Manette virtuelle* le copie dans `~/Library/Application Support/VitaIControl/` et le lance avec la session du Mac (`~/Library/LaunchAgents/com.vitaicontrol.vpad.plist`, journal dans `~/Library/Logs/VitaIControl/virtual-controller.log`). Si l'agent AirVita le fait déjà tourner, VitaIControl se sert de celui-là.
+- **Seulement les Vita autorisées** : l'étape *PS Vita* ajoute la clé de la Vita à la liste d'AirVita (`~/Library/Application Support/AirVita/tokens.txt`, partagée avec l'agent AirVita).
+- **Sur la Vita** : l'application trouve le Mac toute seule, sous le nom « `<ton Mac>` (Mac) ». Si une carte répond aussi, l'application choisit la carte.
+- **Limites** : seulement pour les jeux de ce Mac (un iPad, un iPhone ou Android demandent une carte) ; Mac seulement (pas de manette virtuelle sous Windows).
 
 ## L'application PS Vita
 
@@ -228,6 +242,7 @@ La carte retient la clé de la première Vita (en mémoire flash) et n'accepte e
 | ESP32-S3, Bluetooth LE PS4 / PS5 | compilé, **non testé** sur appareil ; probablement refusés par Apple |
 | ESP32 classique, PS4 Bluetooth | compilé (ESP-IDF 6.1.1), **non testé** sur appareil |
 | Assistant Mac | compilé et utilisé sur Mac (avec l'application Vita embarquée) |
+| Manette virtuelle du Mac (sans carte) | reprend `AirVita Pad.app` d'AirVita (fonctionne dans AirVita 1.09) ; son installation par VitaIControl n'est **pas encore testée** |
 | Application PS Vita | **fonctionne** (installée par l'assistant) |
 
 Les retours (issues) sont les bienvenus, surtout sur les modes Bluetooth.

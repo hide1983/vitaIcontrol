@@ -13,6 +13,8 @@ PS Vita ──Wi-Fi──► ESP32 board ───┼── Bluetooth LE ──�
                                                                      * experimental
 ```
 
+**No board?** The Mac itself can be the controller for its own games: a **virtual PS4 controller** (Apple's *Virtual HID* authorization, the `AirVita Pad.app` program of AirVita). See [Without a board: the Mac's virtual controller](#without-a-board-the-macs-virtual-controller).
+
 The project has three parts:
 
 - **VitaIControl for Mac**: an installer that does everything: programs the board (firmware + Wi-Fi and Bluetooth settings) and installs the Vita app, with no Arduino, no Terminal and no FTP client.
@@ -29,6 +31,7 @@ It reuses the controller part of [AirVita](https://github.com/hide1983/air-vita)
 - [Wi-Fi: two modes](#wi-fi-two-modes)
 - [Bluetooth](#bluetooth)
 - [The Mac installer](#the-mac-installer)
+- [Without a board: the Mac's virtual controller](#without-a-board-the-macs-virtual-controller)
 - [The PS Vita app](#the-ps-vita-app)
 - [Button mapping](#button-mapping)
 - [LEDs and BOOT button](#leds-and-boot-button)
@@ -81,6 +84,7 @@ Without settings from the installer, the board creates the access point `VitaICo
 
 | Step | What it does |
 |---|---|
+| **Welcome** | with an ESP32 board, or **without a board** (the Mac's virtual controller: the steps become *Virtual controller*, *PS Vita*, *Play*) |
 | **Board** | choose the port, **Detect the board** (esptool recognizes ESP32-S3 / classic ESP32) |
 | **Bluetooth** | on or off; controller type (ESP32-S3); name (empty = a real controller's one); forget the pairings |
 | **Wi-Fi** | join a network (list of networks, password taken from the Mac's keychain) or access point (name, password, channel) |
@@ -91,6 +95,16 @@ Without settings from the installer, the board creates the access point `VitaICo
 Pairings (Vita and Bluetooth devices) **survive reprogramming**: the installer does not write to the NVS area (0x9000–0xE000), unless "forget the pairings" is ticked.
 
 **First launch** (app not signed by an Apple developer): macOS 15+ → System Settings > Privacy & Security > **Open Anyway**; macOS 13–14 → right-click the app > **Open**.
+
+## Without a board: the Mac's virtual controller
+
+As in AirVita 1.09, the Mac can create a **virtual PS4 controller** itself, fed by the Vita over Wi-Fi with the same signed protocol as the boards. Its games see a real controller; no hardware, nothing to program.
+
+- **The program**: `AirVita Pad.app` from [AirVita](https://github.com/hide1983/air-vita), signed by its author with Apple's **Virtual HID** authorization (`com.apple.developer.hid.virtual.device`): it works with the Mac's security (SIP) on. `make_release.sh` takes it from AirVita's latest release (it cannot be rebuilt without that Developer ID profile); it is in `VitaIControl.app/Contents/Helpers/`.
+- **The installer** (choose "Without a board" on the Welcome page): the *Virtual controller* step copies it to `~/Library/Application Support/VitaIControl/` and starts it with the Mac session (`~/Library/LaunchAgents/com.vitaicontrol.vpad.plist`, log in `~/Library/Logs/VitaIControl/virtual-controller.log`). If AirVita's agent already runs it, VitaIControl uses that one.
+- **Approved Vitas only**: the *PS Vita* step adds the Vita's key to AirVita's list (`~/Library/Application Support/AirVita/tokens.txt`, shared with AirVita's agent).
+- **On the Vita**: the app finds the Mac by itself, as "`<your Mac>` (Mac)". If a board answers too, the app picks the board.
+- **Limits**: only for the games of that Mac (an iPad, an iPhone or Android need a board); Mac only (no virtual controller on Windows).
 
 ## The PS Vita app
 
@@ -228,6 +242,7 @@ Written by the installer; 512 bytes, little endian, the rest of the 4 KB sector 
 | ESP32-S3, Bluetooth LE PS4 / PS5 | builds, **not tested** on a device; probably refused by Apple |
 | Classic ESP32, PS4 over Bluetooth | builds (ESP-IDF 6.1.1), **not tested** on a device |
 | Mac installer | builds and runs on a Mac (with the Vita app bundled) |
+| Mac virtual controller (no board) | uses AirVita's `AirVita Pad.app` (works in AirVita 1.09); its installation by VitaIControl is **not tested yet** |
 | PS Vita app | **works** (installed by the installer) |
 
 Feedback (issues) is welcome, especially on the Bluetooth modes.

@@ -25,6 +25,8 @@
 #   VIC_LANG=fr|en  langue des messages                            [macOS]
 #   VIC_VERSION=... numéro de version de l'application             [1.0]
 #   DEPS_YES=1      installer VitaSDK tout seul s'il manque (CI)   [0]
+#   VPAD=OFF        sans la manette virtuelle du Mac (AirVita Pad.app) [ON]
+#   VPAD_APP=...    chemin d'un AirVita Pad.app à utiliser          [dernière version d'AirVita]
 #   STRICT=1        tout compiler depuis les sources : jamais de
 #                   programme précompilé, erreur si une partie
 #                   manque (CI : les fichiers publiés et attestés)  [0]
@@ -239,6 +241,30 @@ cp "$WORK/installer" "$APP/Contents/MacOS/VitaIControl"
 cp -R "$ESPTOOL_DIR/." "$APP/Contents/Resources/esptool/"
 [ -n "$VITA_VPK" ] && cp "$VITA_VPK" "$APP/Contents/Resources/VitaIControl.vpk"
 
+# the Mac's virtual controller (no board): "AirVita Pad.app" from AirVita's
+# latest release. It is signed by its author with Apple's Virtual HID
+# authorization (Developer ID profile for com.airvita.vpad): it cannot be built
+# here. VPAD_APP=<path of an AirVita Pad.app> to use another copy, VPAD=OFF to skip.
+VPAD_SRC="${VPAD_APP:-}"
+if [ -z "$VPAD_SRC" ] && [ "${VPAD:-ON}" = ON ]; then
+    t "Récupération de AirVita Pad.app (manette virtuelle, dernière version d'AirVita)..." "Getting AirVita Pad.app (virtual controller, AirVita's latest release)..."; echo
+    VPAD_URL=$(curl -fsSL https://api.github.com/repos/hide1983/air-vita/releases/latest \
+        | grep -o '"browser_download_url": *"[^"]*/Installer-AirVita-[^"]*\.zip"' | grep -o 'https://[^"]*' | head -1 || true)
+    if [ -n "$VPAD_URL" ] && curl -fsSL "$VPAD_URL" -o "$WORK/airvita-installer.zip"; then
+        rm -rf "$WORK/airvita-installer" && mkdir -p "$WORK/airvita-installer"
+        ditto -x -k "$WORK/airvita-installer.zip" "$WORK/airvita-installer"
+        VPAD_SRC=$(find "$WORK/airvita-installer" -maxdepth 4 -type d -name "AirVita Pad.app" | head -1)
+    fi
+fi
+if [ -n "$VPAD_SRC" ] && codesign --verify --strict "$VPAD_SRC" 2>/dev/null; then
+    mkdir -p "$APP/Contents/Helpers"
+    ditto "$VPAD_SRC" "$APP/Contents/Helpers/AirVita Pad.app"
+    t "   AirVita Pad.app ($(codesign -dv "$VPAD_SRC" 2>&1 | grep -o 'TeamIdentifier=.*'))" "   AirVita Pad.app ($(codesign -dv "$VPAD_SRC" 2>&1 | grep -o 'TeamIdentifier=.*'))"; echo
+elif [ "${VPAD:-ON}" = ON ]; then
+    strict && fail "$(t "AirVita Pad.app introuvable ou mal signé (STRICT=1)" "AirVita Pad.app not found or badly signed (STRICT=1)")"
+    warn "$(t "(sans manette virtuelle : AirVita Pad.app introuvable)" "(without the virtual controller: AirVita Pad.app not found)")"
+fi
+
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -279,7 +305,8 @@ STRINGS
 
 # every program inside esptool's folder, so that macOS lets it run
 find "$APP/Contents/Resources/esptool" -type f -perm -u+x -exec codesign --force -s - {} \; 2>/dev/null || true
-codesign --force --deep -s - "$APP"
+# not --deep: AirVita Pad.app keeps its own Developer ID signature (Apple's authorization)
+codesign --force -s - "$APP"
 
 ZIP="$OUT/VitaIControl-$VERSION.zip"
 rm -f "$ZIP"
