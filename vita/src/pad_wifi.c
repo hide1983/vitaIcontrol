@@ -180,6 +180,21 @@ static void send_discovery(void)
     sendto(sock, probe, sizeof(probe) - 1, 0, (struct sockaddr *) &to, sizeof(to));
 }
 
+static int ends_with(const char *s, const char *end)
+{
+    size_t a = strlen(s), b = strlen(end);
+    return a >= b && !strcmp(s + a - b, end);
+}
+
+/* the current target is a Mac's virtual controller (AirVita Pad.app) */
+static int is_mac_target(void)
+{
+    pthread_mutex_lock(&state_lock);
+    int r = ends_with(pad_name, "(Mac)");
+    pthread_mutex_unlock(&state_lock);
+    return r;
+}
+
 static void handle_message(char *buf, const struct sockaddr_in *from)
 {
     buf[strcspn(buf, "\r\n")] = 0;
@@ -193,6 +208,11 @@ static void handle_message(char *buf, const struct sockaddr_in *from)
             int off2 = 0;
             if (sscanf(buf + off, "%d %n", &paired, &off2) >= 1) off += off2;
         }
+        const char *name = off > 0 && buf[off] ? buf + off : "VitaIControl";
+        /* a Mac's virtual controller ("<name> (Mac)") gives way to a real board */
+        int from_mac = ends_with(name, "(Mac)");
+        if (found && from_mac && !is_mac_target() &&
+            pad_addr.sin_addr.s_addr != from->sin_addr.s_addr) return;
         int changed = !found || pad_addr.sin_addr.s_addr != from->sin_addr.s_addr ||
                       pad_addr.sin_port != htons(port);
         memset(&pad_addr, 0, sizeof(pad_addr));
@@ -200,7 +220,7 @@ static void handle_message(char *buf, const struct sockaddr_in *from)
         pad_addr.sin_addr = from->sin_addr;
         pad_addr.sin_port = htons(port);
         pthread_mutex_lock(&state_lock);
-        snprintf(pad_name, sizeof(pad_name), "%s", off > 0 && buf[off] ? buf + off : "VitaIControl");
+        snprintf(pad_name, sizeof(pad_name), "%s", name);
         snprintf(pad_ip_str, sizeof(pad_ip_str), "%s", ip);
         pthread_mutex_unlock(&state_lock);
         found = 1;
@@ -385,7 +405,11 @@ void pad_wifi_get_status(char *out, int out_len)
     } else if (!found) {
         snprintf(out, out_len, TR("Recherche de la carte VitaIControl...", "Looking for the VitaIControl board..."));
     } else if (now_us() - last_status_us > STATUS_TIMEOUT_US) {
-        snprintf(out, out_len, TR("\"%s\" (%s) ne répond plus", "\"%s\" (%s) does not answer any more"), pad_name_c, pad_ip_c);
+        if (ends_with(pad_name_c, "(Mac)"))
+            snprintf(out, out_len, TR("\"%s\" ne répond pas : ce Mac ne connaît pas encore cette Vita (assistant, étape PS Vita)",
+                                      "\"%s\" does not answer: this Mac does not know this Vita yet (installer, PS Vita step)"), pad_name_c);
+        else
+            snprintf(out, out_len, TR("\"%s\" (%s) ne répond plus", "\"%s\" (%s) does not answer any more"), pad_name_c, pad_ip_c);
     } else if (!have_key) {
         snprintf(out, out_len, "%s", TR("Identifiant de la Vita invalide (token= dans config.txt)", "Invalid Vita identifier (token= in config.txt)"));
     } else if (rejected) {

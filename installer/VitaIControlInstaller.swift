@@ -825,11 +825,12 @@ enum VitaConfig {
 // MARK: - Steps
 
 enum Step: Int, CaseIterable, Identifiable {
-    case welcome, board, bluetooth, wifi, program, vita, done
+    case welcome, mac, board, bluetooth, wifi, program, vita, done
     var id: Int { rawValue }
     var title: String {
         switch self {
         case .welcome: return L("Bienvenue", "Welcome")
+        case .mac: return L("Manette virtuelle", "Virtual controller")
         case .board: return L("Carte", "Board")
         case .bluetooth: return "Bluetooth"
         case .wifi: return "Wi-Fi"
@@ -841,6 +842,7 @@ enum Step: Int, CaseIterable, Identifiable {
     var icon: String {
         switch self {
         case .welcome: return "hand.wave"
+        case .mac: return "desktopcomputer"
         case .board: return "cpu"
         case .bluetooth: return "dot.radiowaves.left.and.right"
         case .wifi: return "wifi"
@@ -905,6 +907,17 @@ final class InstallerModel: ObservableObject {
     /// address of the board found on the Wi-Fi (join mode)
     @Published var boardIP: String?
 
+    // no board: the Mac itself is the controller (AirVita Pad.app, Apple's Virtual HID authorization)
+    @Published var virtualMode: Bool = UserDefaults.standard.bool(forKey: "virtualMode") {
+        didSet { UserDefaults.standard.set(virtualMode, forKey: "virtualMode") }
+    }
+    @Published var vpadStatus: VirtualPadStatus = .unknown
+
+    /// the steps of the chosen path
+    var visibleSteps: [Step] {
+        virtualMode ? [.welcome, .mac, .vita, .done] : [.welcome, .board, .bluetooth, .wifi, .program, .vita, .done]
+    }
+
     let resources = Bundle.main.resourceURL ?? URL(fileURLWithPath: ".")
     var esptool: URL { resources.appendingPathComponent("esptool/esptool") }
     func firmware(for chip: Chip) -> URL { resources.appendingPathComponent("firmware/" + chip.firmwareName) }
@@ -915,7 +928,8 @@ final class InstallerModel: ObservableObject {
 
     /// what the Vita app (and AirVita) should use as the board's address
     var boardAddressForVita: String? {
-        wifiMode == .accessPoint ? "192.168.4.1" : boardIP
+        if virtualMode { return nil }   /* the Vita finds the Mac by itself */
+        return wifiMode == .accessPoint ? "192.168.4.1" : boardIP
     }
     func firmwareAvailable(for chip: Chip) -> Bool { FileManager.default.fileExists(atPath: firmware(for: chip).path) }
 
@@ -1295,9 +1309,20 @@ final class InstallerModel: ObservableObject {
             // itself (an address kept from before, e.g. 192.168.4.1 of the access
             // point mode, would make it look in the wrong place)
             values["pad_ip"] = self.boardAddressForVita ?? ""
-            if VitaConfig.value("token", in: current) == nil,
-               let token = airVitaText.flatMap({ VitaConfig.value("agent_token", in: $0) }), token.count == 32 {
-                values["token"] = token
+            var token = VitaConfig.value("token", in: current)
+            if token == nil {
+                // AirVita's identity (a board or Mac that knows AirVita accepts it), or a new one
+                if let t = airVitaText.flatMap({ VitaConfig.value("agent_token", in: $0) }), t.count == 32 {
+                    token = t
+                } else if self.virtualMode {
+                    token = InstallerModel.randomKey()
+                }
+                if let t = token { values["token"] = t }
+            }
+            // the Mac's virtual controller accepts only the Vitas it knows
+            if self.virtualMode, let t = token, t.count == 32 {
+                try self.approveVitaOnMac(t)
+                self.say(L("Vita autorisée sur ce Mac (manette virtuelle)", "Vita approved on this Mac (virtual controller)"))
             }
             await ftp.makeDirectory("/" + VitaConfig.appDir)
             try await ftp.uploadData(Data(VitaConfig.update(current, with: values).utf8), name: "config.txt", to: VitaConfig.appDir)
@@ -1315,6 +1340,140 @@ final class InstallerModel: ObservableObject {
             self.vitaDone = true
             self.say(L("✔︎ PS Vita prête", "✔︎ PS Vita ready"))
         }
+    }
+}
+
+// MARK: - The Mac's virtual controller
+
+/// "AirVita Pad.app" (from AirVita, signed with Apple's Virtual HID authorization):
+/// the Mac creates a virtual PS4 controller fed by the Vita over Wi-Fi, with the
+/// same protocol as the boards. It accepts the Vitas listed in AirVita's
+/// tokens.txt (also used by AirVita's agent).
+enum VirtualPadStatus: Equatable {
+    case unknown, missing, notInstalled, running, airVita, refused
+    case stopped(String)
+}
+
+extension InstallerModel {
+    static let vpadLabel = "com.vitaicontrol.vpad"
+
+    nonisolated static func randomKey() -> String {
+        (0..<16).map { _ in String(format: "%02x", UInt8.random(in: 0...255)) }.joined()
+    }
+
+    var virtualPad: URL { resources.deletingLastPathComponent().appendingPathComponent("Helpers/AirVita Pad.app") }
+    var virtualPadAvailable: Bool {
+        FileManager.default.isExecutableFile(atPath: virtualPad.appendingPathComponent("Contents/MacOS/airvita-vpad").path)
+    }
+    var homeDir: URL { FileManager.default.homeDirectoryForCurrentUser }
+    var vpadDir: URL { homeDir.appendingPathComponent("Library/Application Support/VitaIControl") }
+    var vpadInstalled: URL { vpadDir.appendingPathComponent("AirVita Pad.app") }
+    var vpadPlist: URL { homeDir.appendingPathComponent("Library/LaunchAgents/\(InstallerModel.vpadLabel).plist") }
+    var vpadLog: URL { homeDir.appendingPathComponent("Library/Logs/VitaIControl/virtual-controller.log") }
+    var airVitaDir: URL { homeDir.appendingPathComponent("Library/Application Support/AirVita") }
+    var tokensURL: URL { airVitaDir.appendingPathComponent("tokens.txt") }
+    var guiDomain: String { "gui/\(getuid())" }
+
+    /// AirVita's agent already runs the same virtual controller (same approved Vitas)
+    func airVitaAgentRunsPad() async -> Bool {
+        let r = await runProcess("/bin/launchctl", ["print", "\(guiDomain)/com.airvita.agent"])
+        return r.status == 0 && FileManager.default.fileExists(atPath: airVitaDir.appendingPathComponent("AirVita Pad.app").path)
+    }
+
+    func refreshVirtualPad() async {
+        if await airVitaAgentRunsPad() {
+            vpadStatus = .airVita
+            return
+        }
+        guard FileManager.default.fileExists(atPath: vpadPlist.path) else {
+            vpadStatus = virtualPadAvailable ? .notInstalled : .missing
+            return
+        }
+        let r = await runProcess("/bin/launchctl", ["print", "\(guiDomain)/\(InstallerModel.vpadLabel)"])
+        if r.status != 0 {
+            vpadStatus = .stopped(L("pas chargée", "not loaded"))
+        } else if r.output.contains("state = running") {
+            vpadStatus = .running
+        } else if let m = r.output.range(of: "last exit code = ") {
+            let code = String(r.output[m.upperBound...].prefix(while: { $0.isNumber }))
+            vpadStatus = code == "3" ? .refused : .stopped(L("arrêtée (code \(code))", "stopped (code \(code))"))
+        } else {
+            vpadStatus = .stopped(L("arrêtée", "stopped"))
+        }
+    }
+
+    func installVirtualPad() {
+        perform(L("Installation de la manette virtuelle", "Installing the virtual controller")) {
+            if await self.airVitaAgentRunsPad() {
+                self.say(L("L'agent AirVita fait déjà tourner la manette virtuelle : VitaIControl s'en sert, rien à installer.", "AirVita's agent already runs the virtual controller: VitaIControl uses it, nothing to install."))
+                await self.refreshVirtualPad()
+                return
+            }
+            guard self.virtualPadAvailable else {
+                throw InstallError(L("Cette version de l'assistant ne contient pas AirVita Pad.app (make_release.sh n'a pas pu le récupérer depuis AirVita).", "This version of the installer does not contain AirVita Pad.app (make_release.sh could not get it from AirVita)."))
+            }
+            let fm = FileManager.default
+            _ = await runProcess("/bin/launchctl", ["bootout", "\(self.guiDomain)/\(InstallerModel.vpadLabel)"])
+            for dir in [self.vpadDir, self.vpadLog.deletingLastPathComponent(), self.vpadPlist.deletingLastPathComponent()] {
+                try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            }
+            try? fm.removeItem(at: self.vpadInstalled)
+            try fm.copyItem(at: self.virtualPad, to: self.vpadInstalled)
+            // a downloaded app marks its files as "from the Internet": launchd would refuse them
+            _ = await runProcess("/usr/bin/xattr", ["-dr", "com.apple.quarantine", self.vpadInstalled.path])
+
+            let name = Host.current().localizedName ?? "Mac"
+            let plist: [String: Any] = [
+                "Label": InstallerModel.vpadLabel,
+                "ProgramArguments": [self.vpadInstalled.appendingPathComponent("Contents/MacOS/airvita-vpad").path, name],
+                "RunAtLoad": true,
+                "KeepAlive": ["SuccessfulExit": false],
+                "ThrottleInterval": 10,
+                "ProcessType": "Interactive",
+                "StandardErrorPath": self.vpadLog.path,
+                "StandardOutPath": self.vpadLog.path,
+            ]
+            let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+            try data.write(to: self.vpadPlist)
+            let boot = await runProcess("/bin/launchctl", ["bootstrap", self.guiDomain, self.vpadPlist.path])
+            if boot.status != 0 {
+                throw InstallError(L("launchctl n'a pas pu lancer la manette virtuelle : \(boot.output.trimmingCharacters(in: .whitespacesAndNewlines))", "launchctl could not start the virtual controller: \(boot.output.trimmingCharacters(in: .whitespacesAndNewlines))"))
+            }
+            try await Task.sleep(nanoseconds: 2_000_000_000)
+            await self.refreshVirtualPad()
+            switch self.vpadStatus {
+            case .running:
+                self.say(L("✔︎ Manette virtuelle prête : la Vita la trouvera sous le nom « \(name) (Mac) »", "✔︎ Virtual controller ready: the Vita will find it as \"\(name) (Mac)\""))
+            case .refused:
+                throw InstallError(L("macOS refuse la manette virtuelle (autorisation Virtual HID d'Apple absente ou abîmée). Journal : \(self.vpadLog.path)", "macOS refuses the virtual controller (Apple's Virtual HID authorization missing or damaged). Log: \(self.vpadLog.path)"))
+            default:
+                throw InstallError(L("La manette virtuelle ne tourne pas. Journal : \(self.vpadLog.path)", "The virtual controller is not running. Log: \(self.vpadLog.path)"))
+            }
+        }
+    }
+
+    func removeVirtualPad() {
+        perform(L("Retrait de la manette virtuelle", "Removing the virtual controller")) {
+            _ = await runProcess("/bin/launchctl", ["bootout", "\(self.guiDomain)/\(InstallerModel.vpadLabel)"])
+            try? FileManager.default.removeItem(at: self.vpadPlist)
+            try? FileManager.default.removeItem(at: self.vpadInstalled)
+            await self.refreshVirtualPad()
+            self.say(L("Manette virtuelle retirée (les Vita autorisées restent dans tokens.txt)", "Virtual controller removed (the approved Vitas stay in tokens.txt)"))
+        }
+    }
+
+    /// lets the virtual controller accept this Vita: its key in AirVita's tokens.txt
+    func approveVitaOnMac(_ key: String) throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: airVitaDir, withIntermediateDirectories: true)
+        let current = (try? String(contentsOf: tokensURL, encoding: .utf8)) ?? ""
+        let k = key.lowercased()
+        if current.split(separator: "\n").contains(where: { $0.lowercased().hasPrefix(k) }) { return }
+        var text = current
+        if !text.isEmpty && !text.hasSuffix("\n") { text += "\n" }
+        text += "\(k) VitaIControl (installer)\n"
+        try text.write(to: tokensURL, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tokensURL.path)
     }
 }
 
@@ -1350,7 +1509,7 @@ struct ContentView: View {
     var sidebar: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("VitaIControl").font(.title2.bold()).padding(.bottom, 12)
-            ForEach(Step.allCases) { s in
+            ForEach(model.visibleSteps) { s in
                 Button {
                     model.step = s
                 } label: {
@@ -1369,7 +1528,10 @@ struct ContentView: View {
                 .buttonStyle(.plain)
             }
             Spacer()
-            if model.chip != .unknown {
+            if model.virtualMode {
+                Label(L("Sans carte (Mac)", "No board (Mac)"), systemImage: "desktopcomputer").font(.caption).foregroundColor(.secondary)
+                    .padding(.bottom, 6)
+            } else if model.chip != .unknown {
                 Label(model.chip.title, systemImage: "cpu").font(.caption).foregroundColor(.secondary)
                     .padding(.bottom, 6)
             }
@@ -1387,6 +1549,7 @@ struct ContentView: View {
     func done(_ s: Step) -> Bool {
         switch s {
         case .board: return model.chip == .esp32s3 || model.chip == .esp32
+        case .mac: return model.vpadStatus == .running || model.vpadStatus == .airVita
         case .program: return model.programmed
         case .vita: return model.vitaDone
         default: return false
@@ -1396,6 +1559,7 @@ struct ContentView: View {
     @ViewBuilder var page: some View {
         switch model.step {
         case .welcome: WelcomePage()
+        case .mac: VirtualPadPage()
         case .board: BoardPage()
         case .bluetooth: BluetoothPage()
         case .wifi: WifiPage()
@@ -1466,8 +1630,32 @@ struct Box<Content: View>: View {
 }
 
 struct WelcomePage: View {
+    @EnvironmentObject var model: InstallerModel
+
     var body: some View {
         LT("Bienvenue !", "Welcome!").font(.largeTitle.bold())
+        Box(title: L("Comment la Vita devient une manette", "How the Vita becomes a controller")) {
+            Picker("", selection: $model.virtualMode) {
+                Text(L("Avec une carte ESP32 : manette filaire ou Bluetooth pour Mac, iPad, iPhone, Android", "With an ESP32 board: wired or Bluetooth controller for Mac, iPad, iPhone, Android")).tag(false)
+                Text(L("Sans carte : ce Mac sert lui-même de manette (manette virtuelle)", "Without a board: this Mac itself is the controller (virtual controller)")).tag(true)
+            }
+            .pickerStyle(.radioGroup)
+            .labelsHidden()
+            LT("Sans carte, la manette ne sert qu'aux jeux **de ce Mac** (autorisation *Virtual HID* d'Apple, comme dans AirVita). Pour un iPad, un iPhone ou Android, il faut une carte.", "Without a board, the controller only works for the games **of this Mac** (Apple's *Virtual HID* authorization, as in AirVita). For an iPad, iPhone or Android, a board is needed.")
+                .font(.caption).foregroundColor(.secondary)
+        }
+        if model.virtualMode {
+            Box(title: L("Ce qu'il te faut", "What you need")) {
+                LT("• Une PS Vita modifiée avec **VitaShell** : l'assistant y installe l'application **VitaIControl** par le Wi-Fi.", "• A modded PS Vita with **VitaShell**: the installer puts the **VitaIControl** app on it over Wi-Fi.")
+                LT("• La Vita et ce Mac sur le **même Wi-Fi**.", "• The Vita and this Mac on the **same Wi-Fi**.")
+            }
+            NextButton(to: .mac)
+        } else {
+            boardWelcome
+        }
+    }
+
+    @ViewBuilder var boardWelcome: some View {
         LT("Cet assistant programme une petite carte **ESP32** pour que ta **PS Vita** devienne une manette pour ton Mac, ton iPad ou ton iPhone. La Vita envoie ses touches à la carte par le Wi-Fi ; la carte se fait passer pour une manette :",
            "This installer programs a small **ESP32** board so that your **PS Vita** becomes a controller for your Mac, iPad or iPhone. The Vita sends its buttons to the board over Wi-Fi; the board pretends to be a controller:")
             .fixedSize(horizontal: false, vertical: true)
@@ -1482,6 +1670,62 @@ struct WelcomePage: View {
             LT("• Une PS Vita modifiée avec **VitaShell** : l'assistant y installe l'application **VitaIControl** par le Wi-Fi.", "• A modded PS Vita with **VitaShell**: the installer puts the **VitaIControl** app on it over Wi-Fi.")
         }
         NextButton(to: .board)
+    }
+}
+
+struct VirtualPadPage: View {
+    @EnvironmentObject var model: InstallerModel
+
+    var body: some View {
+        LT("Manette virtuelle du Mac", "The Mac's virtual controller").font(.largeTitle.bold())
+        LT("Sans carte : la Vita envoie ses touches au Mac par le Wi-Fi, et le Mac crée une **manette PS4 virtuelle** que ses jeux voient comme une vraie. C'est le programme **AirVita Pad** d'AirVita, autorisé par Apple (*Virtual HID*) : il marche avec la sécurité du Mac activée.", "Without a board: the Vita sends its buttons to the Mac over Wi-Fi, and the Mac creates a **virtual PS4 controller** that its games see as a real one. It is AirVita's **AirVita Pad** program, authorized by Apple (*Virtual HID*): it works with the Mac's security on.")
+            .fixedSize(horizontal: false, vertical: true)
+        Box(title: L("Bon à savoir", "Good to know")) {
+            LT("• Seulement pour les jeux **de ce Mac**. Pour un iPad, un iPhone ou Android : une carte ESP32 (retour à Bienvenue).", "• Only for the games **of this Mac**. For an iPad, iPhone or Android: an ESP32 board (back to Welcome).")
+            LT("• La Vita trouve le Mac toute seule sur le Wi-Fi, sous le nom « \(Host.current().localizedName ?? "Mac") (Mac) ». Si une carte répond aussi, la Vita choisit la carte.", "• The Vita finds the Mac by itself on the Wi-Fi, as \"\(Host.current().localizedName ?? "Mac") (Mac)\". If a board answers too, the Vita picks the board.")
+            LT("• Le Mac n'accepte que les Vita autorisées : l'étape **PS Vita** autorise la tienne (liste partagée avec AirVita).", "• The Mac only accepts approved Vitas: the **PS Vita** step approves yours (list shared with AirVita).")
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        Box(title: L("Installation", "Installation")) {
+            statusLabel
+            HStack {
+                Button(model.vpadStatus == .running ? L("Réinstaller", "Reinstall") : L("Installer la manette virtuelle", "Install the virtual controller")) { model.installVirtualPad() }
+                    .controlSize(.large)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(model.busy || model.vpadStatus == .airVita || model.vpadStatus == .missing)
+                Button(L("Retirer", "Remove")) { model.removeVirtualPad() }
+                    .disabled(model.busy || !FileManager.default.fileExists(atPath: model.vpadPlist.path))
+                Button(L("Actualiser", "Refresh")) { Task { await model.refreshVirtualPad() } }
+                    .disabled(model.busy)
+            }
+            LT("Elle démarre avec la session du Mac et reste discrète (aucune icône). Journal : ~/Library/Logs/VitaIControl/virtual-controller.log", "It starts with the Mac session and stays out of the way (no icon). Log: ~/Library/Logs/VitaIControl/virtual-controller.log")
+                .font(.caption).foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        NextButton(to: .vita)
+            .task { await model.refreshVirtualPad() }
+    }
+
+    @ViewBuilder var statusLabel: some View {
+        switch model.vpadStatus {
+        case .unknown:
+            LT("…", "…").foregroundColor(.secondary)
+        case .missing:
+            Label(L("Cette version de l'assistant ne contient pas AirVita Pad.app : recompile-la avec make_release.sh (connexion Internet nécessaire).", "This version of the installer does not contain AirVita Pad.app: rebuild it with make_release.sh (Internet connection needed)."), systemImage: "exclamationmark.triangle")
+                .foregroundColor(.orange).fixedSize(horizontal: false, vertical: true)
+        case .notInstalled:
+            Label(L("Pas encore installée", "Not installed yet"), systemImage: "circle").foregroundColor(.secondary)
+        case .running:
+            Label(L("Installée et prête", "Installed and ready"), systemImage: "checkmark.circle.fill").foregroundColor(.green)
+        case .airVita:
+            Label(L("L'agent AirVita fait déjà tourner la manette virtuelle : rien à installer, VitaIControl s'en sert.", "AirVita's agent already runs the virtual controller: nothing to install, VitaIControl uses it."), systemImage: "checkmark.circle.fill")
+                .foregroundColor(.green).fixedSize(horizontal: false, vertical: true)
+        case .refused:
+            Label(L("macOS refuse la manette virtuelle (autorisation d'Apple absente ou abîmée)", "macOS refuses the virtual controller (Apple's authorization missing or damaged)"), systemImage: "xmark.octagon.fill")
+                .foregroundColor(.red).fixedSize(horizontal: false, vertical: true)
+        case .stopped(let why):
+            Label(L("Installée mais \(why)", "Installed but \(why)"), systemImage: "exclamationmark.triangle").foregroundColor(.orange)
+        }
     }
 }
 
@@ -1798,9 +2042,11 @@ struct VitaPage: View {
 
     var body: some View {
         LT("Installer sur la PS Vita", "Install on the PS Vita").font(.largeTitle.bold())
-        LT("L'assistant envoie l'application **VitaIControl** à la Vita et la règle pour ta carte. Il passe par le serveur FTP de **VitaShell**, sur le même Wi-Fi que ce Mac.", "The installer sends the **VitaIControl** app to the Vita and sets it up for your board. It goes through **VitaShell**'s FTP server, on the same Wi-Fi as this Mac.")
+        (model.virtualMode
+            ? LT("L'assistant envoie l'application **VitaIControl** à la Vita et autorise la Vita sur la manette virtuelle de ce Mac. Il passe par le serveur FTP de **VitaShell**, sur le même Wi-Fi que ce Mac.", "The installer sends the **VitaIControl** app to the Vita and approves the Vita on this Mac's virtual controller. It goes through **VitaShell**'s FTP server, on the same Wi-Fi as this Mac.")
+            : LT("L'assistant envoie l'application **VitaIControl** à la Vita et la règle pour ta carte. Il passe par le serveur FTP de **VitaShell**, sur le même Wi-Fi que ce Mac.", "The installer sends the **VitaIControl** app to the Vita and sets it up for your board. It goes through **VitaShell**'s FTP server, on the same Wi-Fi as this Mac."))
             .fixedSize(horizontal: false, vertical: true)
-        if model.wifiMode == .accessPoint {
+        if !model.virtualMode && model.wifiMode == .accessPoint {
             Label(L("Ta carte est en point d'accès : fais cette étape **avant** de connecter la Vita au Wi-Fi de la carte (la Vita et ce Mac doivent être sur ta box pour le FTP).", "Your board is in access point mode: do this step **before** connecting the Vita to the board's Wi-Fi (the Vita and this Mac must be on your router for FTP)."),
                   systemImage: "info.circle")
                 .foregroundColor(.secondary)
@@ -1849,7 +2095,10 @@ struct VitaPage: View {
                 .disabled(!model.vitaAppAvailable)
             Toggle(L("Régler aussi AirVita en manette Wi-Fi", "Also set AirVita to the Wi-Fi controller"), isOn: $model.alsoAirVita)
                 .disabled(!model.airVitaPresent)
-            if let ip = model.boardAddressForVita {
+            if model.virtualMode {
+                LT("La Vita trouvera ce Mac toute seule sur le Wi-Fi.", "The Vita will find this Mac by itself on the Wi-Fi.")
+                    .font(.caption).foregroundColor(.secondary)
+            } else if let ip = model.boardAddressForVita {
                 LT("Adresse de la carte donnée à la Vita : **\(ip)**", "Board address given to the Vita: **\(ip)**")
                     .font(.caption).foregroundColor(.secondary)
             } else {
@@ -1874,6 +2123,34 @@ struct DonePage: View {
 
     var body: some View {
         LT("Jouer !", "Play!").font(.largeTitle.bold())
+        if model.virtualMode {
+            Box(title: L("1. Le Wi-Fi de la Vita", "1. The Vita's Wi-Fi")) {
+                LT("La Vita doit être sur le même Wi-Fi que ce Mac.", "The Vita must be on the same Wi-Fi as this Mac.")
+            }
+            Box(title: L("2. Le Mac", "2. The Mac")) {
+                LT("La manette virtuelle tourne en arrière-plan (étape Manette virtuelle). Les jeux du Mac voient une manette PS4 dès que la Vita envoie ses touches.", "The virtual controller runs in the background (Virtual controller step). The Mac's games see a PS4 controller as soon as the Vita sends its buttons.")
+            }
+        } else {
+            boardBoxes
+        }
+        Box(title: L("3. Sur la Vita", "3. On the Vita")) {
+            LT("Lance **VitaIControl** : le voyant passe au vert quand la manette est trouvée et qu'un appareil la voit. Les touches de la Vita arrivent alors à l'appareil.", "Start **VitaIControl**: the light turns green once the controller is found and a device sees it. The Vita's buttons then reach the device.")
+            LT("Pavé arrière : haut = L2 / R2, bas = L3 / R3 · boutons PS et pavé tactile à l'écran · SELECT + START 2 s pour quitter.", "Rear touchpad: top = L2 / R2, bottom = L3 / R3 · PS and touchpad buttons on screen · SELECT + START 2 s to quit.")
+                .font(.caption).foregroundColor(.secondary)
+            if !model.virtualMode {
+                LT("La carte retient la **première Vita** qui lui parle. Pour en changer : maintiens **BOOT 3 secondes** sur la carte.", "The board remembers the **first Vita** that talks to it. To change: hold **BOOT for 3 seconds** on the board.")
+                    .font(.caption).foregroundColor(.secondary)
+            }
+        }
+        Box(title: L("Soutenir le projet", "Support the project")) {
+            LT("VitaIControl est gratuit. Si tu l'apprécies, tu peux soutenir son développement en offrant un café.", "VitaIControl is free. If you like it, you can support its development with a coffee.")
+            Link(L("☕ Offrir un café (buymeacoffee.com/hide1983)", "☕ Buy me a coffee (buymeacoffee.com/hide1983)"),
+                 destination: URL(string: "https://buymeacoffee.com/hide1983")!)
+        }
+        Button(L("Quitter l'assistant", "Quit the installer")) { NSApp.terminate(nil) }
+    }
+
+    @ViewBuilder var boardBoxes: some View {
         Box(title: L("1. Le Wi-Fi de la Vita", "1. The Vita's Wi-Fi")) {
             if model.wifiMode == .accessPoint {
                 LT("Sur la Vita : **Paramètres > Réseau > Paramètres Wi-Fi**, choisis « \(model.apSSID) » et tape le mot de passe **\(model.apPassword.isEmpty ? L("(aucun)", "(none)") : model.apPassword)**.", "On the Vita: **Settings > Network > Wi-Fi Settings**, choose \"\(model.apSSID)\" and type the password **\(model.apPassword.isEmpty ? L("(aucun)", "(none)") : model.apPassword)**.")
@@ -1895,19 +2172,6 @@ struct DonePage: View {
                 LT("Programme d'abord la carte (étapes Carte à Programmer).", "Program the board first (Board to Program steps).")
             }
         }
-        Box(title: L("3. Sur la Vita", "3. On the Vita")) {
-            LT("Lance **VitaIControl** : le voyant passe au vert quand la carte est trouvée et qu'un appareil voit la manette. Les touches de la Vita arrivent alors au Mac, à l'iPad ou à l'iPhone.", "Start **VitaIControl**: the light turns green once the board is found and a device sees the controller. The Vita's buttons then reach the Mac, iPad or iPhone.")
-            LT("Pavé arrière : haut = L2 / R2, bas = L3 / R3 · boutons PS et pavé tactile à l'écran · SELECT + START 2 s pour quitter.", "Rear touchpad: top = L2 / R2, bottom = L3 / R3 · PS and touchpad buttons on screen · SELECT + START 2 s to quit.")
-                .font(.caption).foregroundColor(.secondary)
-            LT("La carte retient la **première Vita** qui lui parle. Pour en changer : maintiens **BOOT 3 secondes** sur la carte.", "The board remembers the **first Vita** that talks to it. To change: hold **BOOT for 3 seconds** on the board.")
-                .font(.caption).foregroundColor(.secondary)
-        }
-        Box(title: L("Soutenir le projet", "Support the project")) {
-            LT("VitaIControl est gratuit. Si tu l'apprécies, tu peux soutenir son développement en offrant un café.", "VitaIControl is free. If you like it, you can support its development with a coffee.")
-            Link(L("☕ Offrir un café (buymeacoffee.com/hide1983)", "☕ Buy me a coffee (buymeacoffee.com/hide1983)"),
-                 destination: URL(string: "https://buymeacoffee.com/hide1983")!)
-        }
-        Button(L("Quitter l'assistant", "Quit the installer")) { NSApp.terminate(nil) }
     }
 }
 
