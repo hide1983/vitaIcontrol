@@ -242,7 +242,7 @@ La carte retient la clé de la première Vita (en mémoire flash) et n'accepte e
 | ESP32-S3, Bluetooth LE PS4 / PS5 | compilé, **non testé** sur appareil ; probablement refusés par Apple |
 | ESP32 classique, PS4 Bluetooth | compilé (ESP-IDF 6.1.1), **non testé** sur appareil |
 | Assistant Mac | compilé et utilisé sur Mac (avec l'application Vita embarquée) |
-| Manette virtuelle du Mac (sans carte) | reprend `AirVita Pad.app` d'AirVita (fonctionne dans AirVita 1.09) ; son installation par VitaIControl n'est **pas encore testée** |
+| Manette virtuelle du Mac (sans carte) | reprend `AirVita Pad.app` d'AirVita (fonctionne dans AirVita 1.09) ; installée par l'assistant VitaIControl : **fonctionne** (testé par l'auteur) |
 | Application PS Vita | **fonctionne** (installée par l'assistant) |
 
 Les retours (issues) sont les bienvenus, surtout sur les modes Bluetooth.

@@ -242,7 +242,7 @@ Written by the installer; 512 bytes, little endian, the rest of the 4 KB sector 
 | ESP32-S3, Bluetooth LE PS4 / PS5 | builds, **not tested** on a device; probably refused by Apple |
 | Classic ESP32, PS4 over Bluetooth | builds (ESP-IDF 6.1.1), **not tested** on a device |
 | Mac installer | builds and runs on a Mac (with the Vita app bundled) |
-| Mac virtual controller (no board) | uses AirVita's `AirVita Pad.app` (works in AirVita 1.09); its installation by VitaIControl is **not tested yet** |
+| Mac virtual controller (no board) | uses AirVita's `AirVita Pad.app` (works in AirVita 1.09); installed by VitaIControl's installer: **works** (tested by the author) |
 | PS Vita app | **works** (installed by the installer) |
 
 Feedback (issues) is welcome, especially on the Bluetooth modes.
