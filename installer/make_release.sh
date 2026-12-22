@@ -241,19 +241,30 @@ cp "$WORK/installer" "$APP/Contents/MacOS/VitaIControl"
 cp -R "$ESPTOOL_DIR/." "$APP/Contents/Resources/esptool/"
 [ -n "$VITA_VPK" ] && cp "$VITA_VPK" "$APP/Contents/Resources/VitaIControl.vpk"
 
-# the Mac's virtual controller (no board): "AirVita Pad.app" from AirVita's
-# latest release. It is signed by its author with Apple's Virtual HID
-# authorization (Developer ID profile for com.airvita.vpad): it cannot be built
-# here. VPAD_APP=<path of an AirVita Pad.app> to use another copy, VPAD=OFF to skip.
+# the Mac's virtual controller (no board): the version-pinned AirVita Mac installer.
+# It embeds the helper signed with Apple's Virtual HID authorization
+# (Developer ID profile for com.airvita.vpad); it cannot be built here.
+# VPAD_APP=<path of an AirVita Pad.app> to use another copy, VPAD=OFF to skip.
 VPAD_SRC="${VPAD_APP:-}"
 if [ -z "$VPAD_SRC" ] && [ "${VPAD:-ON}" = ON ]; then
-    t "Récupération de AirVita Pad.app (manette virtuelle, dernière version d'AirVita)..." "Getting AirVita Pad.app (virtual controller, AirVita's latest release)..."; echo
-    VPAD_URL=$(curl -fsSL https://api.github.com/repos/hide1983/air-vita/releases/latest \
-        | grep -o '"browser_download_url": *"[^"]*/Installer-AirVita-[^"]*\.zip"' | grep -o 'https://[^"]*' | head -1 || true)
-    if [ -n "$VPAD_URL" ] && curl -fsSL "$VPAD_URL" -o "$WORK/airvita-installer.zip"; then
-        rm -rf "$WORK/airvita-installer" && mkdir -p "$WORK/airvita-installer"
-        ditto -x -k "$WORK/airvita-installer.zip" "$WORK/airvita-installer"
-        VPAD_SRC=$(find "$WORK/airvita-installer" -maxdepth 4 -type d -name "AirVita Pad.app" | head -1)
+    # Keep the release, asset and SHA-256 together when updating the helper.
+    VPAD_URL="https://github.com/hide1983/air-vita/releases/download/v1.09/Installer-AirVita-01.09.zip"
+    VPAD_SHA256="125f0f0bfb8d6290491ab124b19cd82c521c208e0286ec464e0f8c24006c1db6"
+    VPAD_ZIP="$WORK/airvita-installer.zip"
+    t "Récupération de AirVita Pad.app (AirVita v1.09)..." "Getting AirVita Pad.app (AirVita v1.09)..."; echo
+    if curl -fsSL --retry 3 --connect-timeout 15 --max-time 180 "$VPAD_URL" -o "$VPAD_ZIP"; then
+        if [ "$(shasum -a 256 "$VPAD_ZIP" | awk '{print $1}')" = "$VPAD_SHA256" ]; then
+            rm -rf "$WORK/airvita-installer" && mkdir -p "$WORK/airvita-installer"
+            if ditto -x -k "$VPAD_ZIP" "$WORK/airvita-installer"; then
+                VPAD_SRC=$(find "$WORK/airvita-installer" -maxdepth 4 -type d -name "AirVita Pad.app" | head -1)
+            else
+                warn "$(t "Archive AirVita impossible à extraire" "Could not extract AirVita archive")"
+            fi
+        else
+            warn "$(t "Somme SHA-256 de l'archive AirVita incorrecte" "AirVita archive SHA-256 mismatch")"
+        fi
+    else
+        warn "$(t "Téléchargement de l'archive AirVita impossible" "Could not download AirVita archive")"
     fi
 fi
 if [ -n "$VPAD_SRC" ] && codesign --verify --strict "$VPAD_SRC" 2>/dev/null; then
